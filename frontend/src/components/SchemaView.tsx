@@ -103,14 +103,6 @@ export function SchemaView() {
                 )}
               </div>
             </div>
-
-            {/* Raw Schema Output */}
-            <div className="md:col-span-2 bg-slate-900 rounded-2xl shadow-sm border border-slate-800 p-6 overflow-hidden">
-              <h2 className="text-sm font-semibold text-slate-300 mb-4 uppercase tracking-wider">原始医疗图谱结构输出</h2>
-              <pre className="text-sm text-slate-400 font-mono whitespace-pre-wrap overflow-x-auto">
-                {schema.schema}
-              </pre>
-            </div>
           </div>
         )}
       </div>

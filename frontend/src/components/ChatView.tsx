@@ -1,9 +1,12 @@
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Send, Bot, User, Loader2, ChevronDown, ChevronUp, FileText, Network, Layers, Search } from 'lucide-react';
+import { FileText, Network, Layers, Search } from 'lucide-react';
 import { api, QueryResponse } from '../lib/api';
 import { cn } from '../lib/utils';
 import { Message } from '../lib/useChatHistory';
+import PromptBar from './ui/PromptBar';
+import ThoughtLine from './ui/ThoughtLine';
+import SourceStack from './ui/SourceStack';
 
 interface ChatViewProps {
   messages: Message[];
@@ -14,9 +17,8 @@ interface ChatViewProps {
 export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [useHybrid, setUseHybrid] = useState(true);
+  const useHybrid = true;
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -26,20 +28,10 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
     scrollToBottom();
   }, [messages]);
 
-  // Auto-resize textarea
-  useEffect(() => {
-    const ta = textareaRef.current;
-    if (ta) {
-      ta.style.height = 'auto';
-      ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
-    }
-  }, [input]);
+  const handleSubmit = async (value: string, files?: File[]) => {
+    if (!value.trim() || isLoading || !convId) return;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim() || isLoading || !convId) return;
-
-    const userMsg: Message = { id: Date.now().toString(), role: 'user', content: input };
+    const userMsg: Message = { id: Date.now().toString(), role: 'user', content: value };
     onAddMessage(convId, userMsg);
     setInput('');
     setIsLoading(true);
@@ -50,7 +42,18 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
         .filter(m => m.id !== 'welcome' && m.id !== userMsg.id)
         .map(m => ({ role: m.role, content: m.content }));
 
-      const response = await api.query({ question: userMsg.content, use_hybrid: useHybrid, history });
+      let question = value;
+      if (files?.length) {
+        const texts = await Promise.all(files.map(f => f.text()));
+        const block = files.map((f, i) => `--- 附件 ${f.name} ---\n${texts[i]}`).join('\n\n');
+        // shortcut: 后端 QuestionRequest 上限 2000 字符，附件内容超出即截断；API 放宽限制后可去掉
+        const room = Math.max(0, 2000 - question.length - 32);
+        if (room > 0) {
+          question += '\n\n[附件内容]\n' + (block.length > room ? block.slice(0, room) + '\n…(已截断)' : block);
+        }
+      }
+
+      const response = await api.query({ question, use_hybrid: useHybrid, history });
       onAddMessage(convId, {
         id: (Date.now() + 1).toString(),
         role: 'bot',
@@ -69,13 +72,6 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit(e as any);
-    }
-  };
-
   return (
     <div className="flex flex-col h-full bg-slate-50">
       {/* Header */}
@@ -84,33 +80,12 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
           <h2 className="text-lg font-semibold text-slate-800">医疗问答</h2>
           <p className="text-sm text-slate-500">基于医疗知识图谱回答问题</p>
         </div>
-        <div className="flex items-center gap-2 bg-slate-100 p-1 rounded-lg border border-slate-200">
-          <button
-            onClick={() => setUseHybrid(true)}
-            className={cn("px-3 py-1.5 text-xs font-medium rounded-md transition-all", useHybrid ? "bg-white shadow-sm text-indigo-600" : "text-slate-500 hover:text-slate-700")}
-          >
-            混合搜索
-          </button>
-          <button
-            onClick={() => setUseHybrid(false)}
-            className={cn("px-3 py-1.5 text-xs font-medium rounded-md transition-all", !useHybrid ? "bg-white shadow-sm text-indigo-600" : "text-slate-500 hover:text-slate-700")}
-          >
-            仅图谱
-          </button>
-        </div>
       </div>
 
       {/* Messages Area */}
       <div className="flex-1 overflow-y-auto p-6 space-y-6">
         {messages.map((msg) => (
-          <div key={msg.id} className={cn("flex gap-4 max-w-4xl mx-auto", msg.role === 'user' ? "flex-row-reverse" : "")}>
-            <div className={cn(
-              "w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-1",
-              msg.role === 'user' ? "bg-indigo-600 text-white" : "bg-emerald-500 text-white"
-            )}>
-              {msg.role === 'user' ? <User className="w-5 h-5" /> : <Bot className="w-5 h-5" />}
-            </div>
-
+          <div key={msg.id} className={cn("flex max-w-4xl mx-auto", msg.role === 'user' ? "justify-end" : "justify-start")}>
             <div className={cn(
               "flex flex-col gap-2 max-w-[80%]",
               msg.role === 'user' ? "items-end" : "items-start"
@@ -141,42 +116,24 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
         ))}
 
         {isLoading && (
-          <div className="flex gap-4 max-w-4xl mx-auto">
-            <div className="w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0 mt-1">
-              <Bot className="w-5 h-5" />
-            </div>
-            <div className="px-4 py-3 rounded-2xl bg-white border border-slate-200 rounded-tl-sm shadow-sm flex items-center gap-2 text-slate-500 text-sm">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              思考中...
-            </div>
+          <div className="flex max-w-4xl mx-auto">
+            <ThoughtLine
+              label="思考中"
+              className="px-4 py-3 rounded-2xl bg-white border border-slate-200 rounded-tl-sm shadow-sm text-slate-500"
+            />
           </div>
         )}
         <div ref={messagesEndRef} />
       </div>
 
       {/* Input Area */}
-      <div className="p-4 bg-white border-t border-slate-200">
-        <form onSubmit={handleSubmit} className="max-w-4xl mx-auto relative flex items-end gap-2">
-          <textarea
-            ref={textareaRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            placeholder="输入关于医疗知识的问题... (Enter 发送，Shift+Enter 换行)"
-            rows={1}
-            className="flex-1 pl-4 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all text-sm resize-none overflow-hidden"
-            disabled={isLoading}
-          />
-          <button
-            type="submit"
-            disabled={!input.trim() || isLoading}
-            className="p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 transition-all shrink-0"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
-        <p className="text-center text-xs text-slate-400 mt-2">Enter 发送 · Shift+Enter 换行</p>
-      </div>
+      <PromptBar
+        value={input}
+        onChange={setInput}
+        onSubmit={handleSubmit}
+        disabled={isLoading}
+        placeholder="输入关于医疗知识的问题... (Enter 发送，Shift+Enter 换行)"
+      />
     </div>
   );
 }
@@ -314,25 +271,6 @@ function MessageMetadata({ response }: { response: QueryResponse }) {
     return { type: "text", content };
   };
 
-  // 解析摘要内容
-  const parseSummary = (summary: string) => {
-    const parts = summary.split("|").map(p => p.trim());
-    const result: { [key: string]: string } = {};
-    
-    parts.forEach(part => {
-      const colonIndex = part.indexOf(":");
-      if (colonIndex > 0) {
-        const key = part.substring(0, colonIndex).trim();
-        const value = part.substring(colonIndex + 1).trim();
-        if (key && value) {
-          result[key] = value;
-        }
-      }
-    });
-    
-    return result;
-  };
-
   return (
     <div className="w-full mt-1">
       <div className="flex items-center gap-3 text-xs text-slate-500 mb-2 px-1">
@@ -344,77 +282,25 @@ function MessageMetadata({ response }: { response: QueryResponse }) {
           <FileText className="w-3 h-3" />
           <span>{response.documents_count} 篇文档</span>
         </div>
-        {response.sources && response.sources.length > 0 && (
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="ml-auto flex items-center gap-1 hover:text-indigo-600 transition-colors"
-          >
-            {expanded ? '收起来源' : '查看来源'}
-            {expanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
-        )}
+        {response.sources && response.sources.length > 0 && null}
       </div>
 
-      {expanded && response.sources && response.sources.length > 0 && (
-        <div className="space-y-2 mt-2">
-          {response.sources.map((source, idx) => {
+      {response.sources && response.sources.length > 0 && (
+        <SourceStack
+          defaultOpen={expanded}
+          onOpenChange={setExpanded}
+          label="来源"
+          sources={response.sources.map((source, idx) => {
             const parsed = parseSourceContent(source.content);
-            return (
-              <div key={idx} className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 shadow-sm">
-                <div className="flex justify-between items-center mb-2 pb-2 border-b border-slate-200/60">
-                  <div className="flex items-center gap-2">
-                    <span className="font-medium text-slate-700">来源 {idx + 1}</span>
-                    {parsed.type === "entity" && (
-                      <span className="px-1.5 py-0.5 bg-indigo-50 text-indigo-600 rounded text-[0.65rem] border border-indigo-100">
-                        {parsed.entityType}
-                      </span>
-                    )}
-                  </div>
-                  <span className="text-emerald-600 font-mono bg-emerald-50 px-1.5 py-0.5 rounded">
-                    分数: {typeof source.score === 'number' ? source.score.toFixed(3) : source.score}
-                  </span>
-                </div>
-                
-                {parsed.type === "entity" ? (
-                  <div className="space-y-1.5">
-                    <div className="font-medium text-slate-700 text-sm">{parsed.name}</div>
-                    {(() => {
-                      const summary = parseSummary(parsed.content);
-                      return (
-                        <div className="space-y-1">
-                          {summary["类型"] && (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-slate-400">类型:</span>
-                              <span className="text-slate-600">{summary["类型"]}</span>
-                            </div>
-                          )}
-                          {summary["属性"] && (
-                            <div className="flex items-start gap-1.5">
-                              <span className="text-slate-400 shrink-0">属性:</span>
-                              <span className="text-slate-600">{summary["属性"]}</span>
-                            </div>
-                          )}
-                          {summary["关系"] && (
-                            <div className="flex items-start gap-1.5">
-                              <span className="text-slate-400 shrink-0">关系:</span>
-                              <span className="text-slate-600">{summary["关系"]}</span>
-                            </div>
-                          )}
-                          {/* 显示剩余内容 */}
-                          {!summary["类型"] && !summary["属性"] && !summary["关系"] && (
-                            <p className="text-slate-600">{parsed.content}</p>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  </div>
-                ) : (
-                  <p className="line-clamp-3 hover:line-clamp-none transition-all">{source.content}</p>
-                )}
-              </div>
-            );
+            return {
+              title: parsed.name || `来源 ${idx + 1}`,
+              href: '#',
+              publisher: parsed.entityType || '文档',
+              excerpt: parsed.type === 'entity' ? parsed.content : source.content,
+              color: ['#818cf8', '#34d399', '#22d3ee'][idx % 3]
+            };
           })}
-        </div>
+        />
       )}
     </div>
   );

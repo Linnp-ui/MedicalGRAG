@@ -29,7 +29,7 @@ export function Sidebar({
 }: SidebarProps) {
   const tabs = [
     { id: 'chat', label: '问答对话', icon: MessageSquare },
-    { id: 'ingest', label: '知识入库', icon: Database },
+    { id: 'ingest', label: '知识管理', icon: Database },
     { id: 'schema', label: '图谱结构', icon: Network },
     { id: 'graph', label: '图谱可视化', icon: Activity },
     { id: 'retrieval', label: '检索测试', icon: Search },

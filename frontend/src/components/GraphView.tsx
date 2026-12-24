@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { RefreshCw, AlertCircle, Search, Database, X, Filter, ZoomIn, ZoomOut, Maximize, Loader2, GitBranch, ChevronDown, Check } from 'lucide-react';
 import { api } from '../lib/api';
-import type { GraphData, GraphSearchResult } from '../lib/api';
-import { GraphCanvas } from './graph/GraphCanvas';
+import type { GraphData, GraphSearchResult, NodeDetail } from '../lib/api';
+import { GraphCanvas, type GraphCanvasControls } from './graph/GraphCanvas';
 
 interface NodeTypeInfo {
   label: string;
@@ -35,22 +35,25 @@ export function GraphView() {
   const [isSearching, setIsSearching] = useState(false);
   const [highlightedNodes, setHighlightedNodes] = useState<Set<string>>(new Set());
   const [centerNodeId, setCenterNodeId] = useState<string | null>(null);
+  const [selectedNode, setSelectedNode] = useState<NodeDetail | null>(null);
   const [showLabelDropdown, setShowLabelDropdown] = useState(false);
   const [nodeTypes, setNodeTypes] = useState<NodeTypeInfo[]>([]);
   
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const searchContainerRef = useRef<HTMLDivElement>(null);
   const labelDropdownRef = useRef<HTMLDivElement>(null);
+  const canvasControlsRef = useRef<GraphCanvasControls | null>(null);
 
   const loadGraphData = useCallback(async (nodeLabel?: string) => {
     setIsLoading(true);
     setError(null);
     setHighlightedNodes(new Set());
     setCenterNodeId(null);
+    setSelectedNode(null);
     try {
       const data = await api.getGraphData({ 
         node_label: nodeLabel,
-        limit: 500 
+        limit: 1500 
       });
       setGraphData(data);
       setSelectedLabel(nodeLabel || null);
@@ -194,6 +197,7 @@ export function GraphView() {
       setSelectedLabel(null);
       setCenterNodeId(nodeId);
       setHighlightedNodes(new Set());
+      setSelectedNode(null);
     } catch (err: any) {
       setError(err.message || '加载关联节点失败');
     } finally {
@@ -202,12 +206,18 @@ export function GraphView() {
   };
 
   const handleNodeClick = async (nodeId: string) => {
-    if (highlightedNodes.size > 0 && !highlightedNodes.has(nodeId)) {
-      setHighlightedNodes(new Set());
+    try {
+      const detail = await api.getNodeDetail(nodeId);
+      setSelectedNode(detail);
+      setCenterNodeId(null);
+      setHighlightedNodes(new Set([nodeId, ...detail.neighbors.map((n: any) => n.id)]));
+    } catch (err: any) {
+      setError(err.message || '加载节点详情失败');
     }
   };
 
-  const handleClearHighlight = () => {
+  const handleClearSelection = () => {
+    setSelectedNode(null);
     setHighlightedNodes(new Set());
     setCenterNodeId(null);
   };
@@ -367,25 +377,6 @@ export function GraphView() {
           </div>
         )}
 
-        {highlightedNodes.size > 0 && (
-          <div className="mx-6 mt-4 bg-amber-50 border border-amber-200 rounded-lg p-4 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <GitBranch className="w-4 h-4 text-amber-600" />
-              <span className="text-sm text-amber-700">
-                已高亮 <span className="font-medium">{highlightedNodes.size}</span> 个关联节点
-                {centerNodeId && <span className="ml-2">（中心节点: {centerNodeId}）</span>}
-              </span>
-            </div>
-            <button
-              onClick={handleClearHighlight}
-              className="flex items-center gap-1 px-3 py-1 bg-white text-amber-600 rounded-md text-sm hover:bg-amber-100 transition-colors"
-            >
-              <X className="w-4 h-4" />
-              清除高亮
-            </button>
-          </div>
-        )}
-
         <div className="flex-1 relative">
             {isLoading && (
               <div className="absolute inset-0 flex items-center justify-center bg-white bg-opacity-75 z-10">
@@ -404,49 +395,40 @@ export function GraphView() {
                   className="absolute inset-0"
                   onNodeClick={handleNodeClick}
                   onShowRelations={handleShowRelations}
+                  onBackgroundClick={handleClearSelection}
                   highlightedNodes={highlightedNodes}
                   centerNodeId={centerNodeId}
+                  controlsRef={canvasControlsRef}
                 />
+
+                {selectedNode && (
+                  <button
+                    onClick={handleClearSelection}
+                    className="absolute top-3 left-3 z-10 flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 rounded-lg shadow-md text-xs font-medium text-gray-700 hover:bg-gray-50 transition-colors"
+                    title="退出聚焦，显示全部节点"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    显示全部节点
+                  </button>
+                )}
                 
                 <div className="absolute bottom-4 right-4 flex gap-2">
                   <button
-                    onClick={() => {
-                      const container = document.querySelector('.vis-network') as any;
-                      if (container && container.network) {
-                        const scale = container.network.getScale();
-                        container.network.moveTo({ scale: scale * 1.2 });
-                      }
-                    }}
+                    onClick={() => canvasControlsRef.current?.zoomIn()}
                     className="p-2 bg-white rounded-lg shadow-md hover:bg-gray-50 transition-colors"
                     title="放大"
                   >
                     <ZoomIn className="w-5 h-5 text-gray-700" />
                   </button>
                   <button
-                    onClick={() => {
-                      const container = document.querySelector('.vis-network') as any;
-                      if (container && container.network) {
-                        const scale = container.network.getScale();
-                        container.network.moveTo({ scale: scale / 1.2 });
-                      }
-                    }}
+                    onClick={() => canvasControlsRef.current?.zoomOut()}
                     className="p-2 bg-white rounded-lg shadow-md hover:bg-gray-50 transition-colors"
                     title="缩小"
                   >
                     <ZoomOut className="w-5 h-5 text-gray-700" />
                   </button>
                   <button
-                    onClick={() => {
-                      const container = document.querySelector('.vis-network') as any;
-                      if (container && container.network) {
-                        container.network.fit({
-                          animation: {
-                            duration: 500,
-                            easingFunction: 'easeInOutQuad'
-                          }
-                        });
-                      }
-                    }}
+                    onClick={() => canvasControlsRef.current?.fit()}
                     className="p-2 bg-white rounded-lg shadow-md hover:bg-gray-50 transition-colors"
                     title="适应视图"
                   >
@@ -474,6 +456,59 @@ export function GraphView() {
 
       <div className="w-80 bg-white border-l border-gray-200 overflow-y-auto">
         <div className="p-4 space-y-4">
+          {selectedNode && (
+            <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-sm font-medium text-gray-700">节点详情</h3>
+                <button
+                  onClick={handleClearSelection}
+                  className="p-1 text-gray-400 hover:text-gray-600 transition-colors"
+                  title="清除选择"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                <div>
+                  <div className="font-semibold text-gray-900 text-sm break-all">
+                    {selectedNode.node.properties?.name || selectedNode.node.properties?.title || `节点 ${selectedNode.node.id}`}
+                  </div>
+                  <div className="flex items-center gap-2 mt-1">
+                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded text-xs font-medium">
+                      {selectedNode.node.label}
+                    </span>
+                    <span className="text-xs text-gray-400">ID: {selectedNode.node.id}</span>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  {Object.entries(selectedNode.node.properties || {})
+                    .filter(([key]) => key !== 'embedding')
+                    .map(([key, value]) => {
+                      const text = typeof value === 'string' ? value : JSON.stringify(value);
+                      return (
+                        <div key={key} className="flex justify-between gap-3 text-xs">
+                          <span className="text-gray-500 shrink-0">{key}</span>
+                          <span className="text-gray-800 truncate" title={text}>{text}</span>
+                        </div>
+                      );
+                    })}
+                </div>
+
+                <div className="text-xs text-gray-500 pt-2 border-t border-gray-100">
+                  关系: {selectedNode.relationships?.incoming?.length || 0} 入 / {selectedNode.relationships?.outgoing?.length || 0} 出 · 相邻节点 {selectedNode.neighbors?.length || 0} 个
+                </div>
+
+                <button
+                  onClick={() => handleShowRelations(selectedNode.node.id)}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition-colors"
+                >
+                  <GitBranch className="w-4 h-4" />
+                  查看关联节点
+                </button>
+              </div>
+            </div>
+          )}
           {graphData && graphData.stats && (
             <>
               <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
@@ -548,11 +583,11 @@ export function GraphView() {
               <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-4">
                 <h3 className="text-sm font-medium text-gray-700 mb-3">操作提示</h3>
                 <div className="text-xs text-gray-500 space-y-2">
-                  <p>• <strong>左键点击</strong> - 选中节点</p>
-                  <p>• <strong>右键点击</strong> - 打开菜单</p>
+                  <p>• <strong>左键点击节点</strong> - 查看详情并高亮相邻节点</p>
+                  <p>• <strong>右键点击节点</strong> - 打开菜单</p>
+                  <p>• <strong>点击空白处</strong> - 清除选择</p>
                   <p>• <strong>拖拽</strong> - 移动画布</p>
                   <p>• <strong>滚轮</strong> - 缩放视图</p>
-                  <p>• <strong>展示相关联系</strong> - 显示关联节点</p>
                 </div>
               </div>
             </>

@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Sidebar } from './components/Sidebar';
+import Sidebar from './components/ui/LineSidebar';
 import { ChatView } from './components/ChatView';
 import { IngestView } from './components/IngestView';
-import { SchemaView } from './components/SchemaView';
 import { RetrievalView } from './components/RetrievalView';
 import { GraphView } from './components/GraphView';
 import { api, HealthResponse } from './lib/api';
@@ -54,7 +53,6 @@ export default function App() {
           />
         )}
         {activeTab === 'ingest' && <IngestView />}
-        {activeTab === 'schema' && <SchemaView />}
         {activeTab === 'graph' && <GraphView />}
         {activeTab === 'retrieval' && <RetrievalView />}
       </main>

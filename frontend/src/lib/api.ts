@@ -44,6 +44,15 @@ export interface IngestResponse {
   }>;
 }
 
+export interface StoredDocument {
+  id: string;
+  title: string | null;
+  created_at: number | null;
+  updated_at: number | null;
+  chunks: number;
+  entities: number;
+}
+
 export interface RetrievalVectorResponse {
   results: Array<{
     id: string;
@@ -137,6 +146,16 @@ class ApiClient {
     });
   }
 
+  async listDocuments(): Promise<StoredDocument[]> {
+    return this.request<StoredDocument[]>('/documents');
+  }
+
+  async deleteDocument(documentId: string): Promise<{ document_id: string; success: boolean; message: string }> {
+    return this.request(`/documents/${encodeURIComponent(documentId)}`, {
+      method: 'DELETE',
+    });
+  }
+
   async retrieveVector(query: string, topK: number = 5): Promise<RetrievalVectorResponse> {
     return this.request<RetrievalVectorResponse>(`/retrieval/vector?query=${encodeURIComponent(query)}&top_k=${topK}`, {
       method: 'POST',
@@ -149,8 +168,17 @@ class ApiClient {
     });
   }
 
-  async retrieveHybrid(query: string, alpha: number = 0.5): Promise<RetrievalHybridResponse> {
-    return this.request<RetrievalHybridResponse>(`/retrieval/hybrid?query=${encodeURIComponent(query)}&alpha=${alpha}`, {
+  async retrieveHybrid(query: string, alpha: number = 0.5, topK: number = 5): Promise<RetrievalHybridResponse> {
+    return this.request<RetrievalHybridResponse>('/retrieval/hybrid', {
+      method: 'POST',
+      body: JSON.stringify({ query, alpha, top_k: topK }),
+    });
+  }
+
+  async retrieveDrift(query: string, strategy?: string): Promise<any> {
+    const params = new URLSearchParams({ query });
+    if (strategy) params.append('strategy', strategy);
+    return this.request<any>(`/retrieval/drift?${params}`, {
       method: 'POST',
     });
   }

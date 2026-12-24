@@ -1,16 +1,42 @@
-import React, { useState } from 'react';
-import { Search, Layers, Network, FileText, Loader2, AlertCircle } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Search, Layers, Network, FileText, Loader2, AlertCircle, Compass } from 'lucide-react';
 import { api } from '../lib/api';
 import { cn } from '../lib/utils';
 
-type RetrievalType = 'vector' | 'graph' | 'hybrid';
+type RetrievalType = 'vector' | 'graph' | 'hybrid' | 'drift';
+
+const CONFIG_KEY = 'medicalgraph:retrieval-config';
+
+interface RetrievalConfig {
+  type: RetrievalType;
+  alpha: number;
+  topK: number;
+  driftStrategy: string;
+  resultLimit: number;
+}
+
+function loadConfig(): Partial<RetrievalConfig> {
+  try {
+    return JSON.parse(localStorage.getItem(CONFIG_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
 
 export function RetrievalView() {
+  const saved = useRef(loadConfig()).current;
   const [query, setQuery] = useState('');
-  const [type, setType] = useState<RetrievalType>('hybrid');
-  const [alpha, setAlpha] = useState(0.5);
-  const [topK, setTopK] = useState(5);
-  
+  const [type, setType] = useState<RetrievalType>(saved.type ?? 'hybrid');
+  const [alpha, setAlpha] = useState(saved.alpha ?? 0.5);
+  const [topK, setTopK] = useState(saved.topK ?? 5);
+  const [driftStrategy, setDriftStrategy] = useState(saved.driftStrategy ?? '');
+  const [resultLimit, setResultLimit] = useState(saved.resultLimit ?? 10);
+
+  useEffect(() => {
+    const config: RetrievalConfig = { type, alpha, topK, driftStrategy, resultLimit };
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+  }, [type, alpha, topK, driftStrategy, resultLimit]);
+
   const [isLoading, setIsLoading] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,8 +55,10 @@ export function RetrievalView() {
         data = await api.retrieveVector(query, topK);
       } else if (type === 'graph') {
         data = await api.retrieveGraph(query);
+      } else if (type === 'drift') {
+        data = await api.retrieveDrift(query, driftStrategy || undefined);
       } else {
-        data = await api.retrieveHybrid(query, alpha);
+        data = await api.retrieveHybrid(query, alpha, topK);
       }
       setResult(data);
     } catch (err: any) {
@@ -57,6 +85,7 @@ export function RetrievalView() {
                   { id: 'hybrid', label: '混合', icon: Layers },
                   { id: 'vector', label: '向量', icon: FileText },
                   { id: 'graph', label: '图谱', icon: Network },
+                  { id: 'drift', label: '漂移', icon: Compass },
                 ].map((t) => {
                   const Icon = t.icon;
                   return (
@@ -121,7 +150,40 @@ export function RetrievalView() {
                   </div>
                 )}
                 
-                {type === 'vector' && (
+                {type === 'drift' && (
+                  <div className="flex-1 max-w-xs">
+                    <label className="block text-sm font-medium text-slate-700 mb-2">检索策略</label>
+                    <select
+                      value={driftStrategy}
+                      onChange={(e) => setDriftStrategy(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500"
+                    >
+                      <option value="">自动识别</option>
+                      <option value="global">Global（社区摘要）</option>
+                      <option value="local">Local（实体邻域）</option>
+                      <option value="hybrid">Hybrid（混合）</option>
+                    </select>
+                  </div>
+                )}
+
+                {type === 'graph' && (
+                  <div className="flex-1 max-w-xs">
+                    <label className="block text-sm font-medium text-slate-700 mb-2">
+                      显示条数: {resultLimit}
+                    </label>
+                    <input
+                      type="range"
+                      min="1"
+                      max="20"
+                      step="1"
+                      value={resultLimit}
+                      onChange={(e) => setResultLimit(parseInt(e.target.value))}
+                      className="w-full accent-indigo-600"
+                    />
+                  </div>
+                )}
+
+                {(type === 'vector' || type === 'hybrid') && (
                   <div className="flex-1 max-w-xs">
                     <label className="block text-sm font-medium text-slate-700 mb-2">
                       Top K 结果数: {topK}
@@ -220,9 +282,11 @@ export function RetrievalView() {
                       </code>
                     </div>
                     
-                    <h3 className="text-sm font-semibold text-slate-900 pt-4">图谱节点 ({result.results?.length || 0})</h3>
+                    <h3 className="text-sm font-semibold text-slate-900 pt-4">
+                      图谱节点 (显示 {Math.min(resultLimit, result.results?.length || 0)} / {result.results?.length || 0})
+                    </h3>
                     <div className="grid gap-4">
-                      {result.results?.map((item: any, idx: number) => (
+                      {result.results?.slice(0, resultLimit).map((item: any, idx: number) => (
                         <div key={idx} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm overflow-x-auto">
                           <pre className="text-xs text-slate-700 font-mono">
                             {JSON.stringify(item.d, null, 2)}
@@ -230,6 +294,35 @@ export function RetrievalView() {
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* Drift Results */}
+                {type === 'drift' && (
+                  <div className="space-y-4">
+                    {result.strategy && (
+                      <div className="bg-indigo-50 text-indigo-800 px-4 py-2 rounded-lg text-sm font-medium inline-block">
+                        检索策略: {result.strategy}
+                      </div>
+                    )}
+                    {Array.isArray(result.results) ? (
+                      <>
+                        <h3 className="text-sm font-semibold text-slate-900">结果 ({result.results.length})</h3>
+                        <div className="grid gap-4">
+                          {result.results.slice(0, resultLimit).map((item: any, idx: number) => (
+                            <div key={idx} className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm overflow-x-auto">
+                              <pre className="text-xs text-slate-700 font-mono">
+                                {JSON.stringify(item, null, 2)}
+                              </pre>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <pre className="bg-slate-900 text-slate-300 p-4 rounded-xl text-xs overflow-x-auto max-h-[400px] overflow-y-auto">
+                        {JSON.stringify(result, null, 2)}
+                      </pre>
+                    )}
                   </div>
                 )}
               </div>
