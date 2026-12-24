@@ -80,6 +80,8 @@ class Settings(BaseSettings):
     alert_webhook_url: str = Field(default="", alias="ALERT_WEBHOOK_URL")
     alert_dedup_seconds: int = Field(default=300, alias="ALERT_DEDUP_SECONDS")
 
+    ingest_base_dir: str = Field(default="./data", alias="INGEST_BASE_DIR")
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
 

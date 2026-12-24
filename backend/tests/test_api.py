@@ -12,10 +12,14 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from src.main import app
+from src.api.auth import get_current_user
 from src.core.cache import clear_all_caches
 
 
 client = TestClient(app)
+
+# These tests exercise handlers, not auth (auth has its own tests in test_auth_routes.py)
+app.dependency_overrides[get_current_user] = lambda: "testuser"
 
 
 @pytest.fixture(autouse=True)
@@ -318,7 +322,7 @@ class TestIngestAPI:
         response = client.post(
             "/api/v1/ingest",
             json={
-                "file_path": "test.txt",
+                "file_path": "data/test.txt",
                 "extract_entities": True,
                 "create_embeddings": True
             }

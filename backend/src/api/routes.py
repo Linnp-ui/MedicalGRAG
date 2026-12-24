@@ -1,8 +1,10 @@
 import os
 import time
 import threading
+from pathlib import Path
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query, Depends
+from starlette.concurrency import run_in_threadpool
 from loguru import logger
 import tempfile
 
@@ -14,7 +16,6 @@ from .auth import (
     create_user,
     authenticate_user,
     get_current_user,
-    get_optional_user,
 )
 
 from .schemas import (
@@ -373,20 +374,6 @@ def _build_question_response(result: dict) -> QuestionResponse:
     )
 
 
-@router.post("/search", response_model=QuestionResponse)
-async def search(request: QuestionRequest):
-    request_id = get_request_id() or "unknown"
-    logger.info(f"[{request_id}] Received search query: {request.question}")
-
-    try:
-        run_workflow = _get_run_workflow()
-        result = run_workflow(request.question, history=request.history)
-        return _build_question_response(result)
-    except Exception as e:
-        logger.error(f"[{request_id}] Search failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @router.post("/query", response_model=QuestionResponse)
 async def query(
     request: QuestionRequest,
@@ -397,7 +384,8 @@ async def query(
 
     try:
         run_workflow = _get_run_workflow()
-        result = run_workflow(request.question, history=request.history)
+        # LLM call is blocking; run it off the event loop so other requests stay responsive
+        result = await run_in_threadpool(run_workflow, request.question, history=request.history)
         return _build_question_response(result)
     except Exception as e:
         logger.error(f"[{request_id}] Query failed: {e}")
@@ -460,36 +448,13 @@ async def query_stream(
     )
 
 
-@router.post("/search/async", response_model=QuestionResponse)
-async def search_async(request: QuestionRequest):
-    """Async search endpoint using non-blocking LLM calls"""
-    request_id = get_request_id() or "unknown"
-    logger.info(f"[{request_id}] Received async search query: {request.question}")
-
-    try:
-        from ..workflow.graph import run_workflow_async
-
-        result = await run_workflow_async(request.question, history=request.history)
-        return _build_question_response(result)
-    except Exception as e:
-        logger.error(f"[{request_id}] Async search failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/query/async", response_model=QuestionResponse)
-async def query_async(request: QuestionRequest):
-    """Async query endpoint using non-blocking LLM calls"""
-    request_id = get_request_id() or "unknown"
-    logger.info(f"[{request_id}] Received async query: {request.question}")
-
-    try:
-        from ..workflow.graph import run_workflow_async
-
-        result = await run_workflow_async(request.question, history=request.history)
-        return _build_question_response(result)
-    except Exception as e:
-        logger.error(f"[{request_id}] Async query failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+def _resolve_ingest_path(raw: str) -> str:
+    """Confine a user-supplied file/directory path to the configured ingest base dir."""
+    base = Path(get_settings().ingest_base_dir).resolve()
+    resolved = Path(raw).resolve()
+    if not resolved.is_relative_to(base):
+        raise HTTPException(status_code=400, detail="Path outside allowed ingest directory")
+    return str(resolved)
 
 
 @router.post("/ingest", response_model=IngestResponse)
@@ -507,8 +472,10 @@ async def ingest_documents(
         if request.file_path:
             from ..ingestion.document_loader import load_document
 
-            doc = load_document(request.file_path)
-            result = builder.ingest_document(
+            path = _resolve_ingest_path(request.file_path)
+            doc = await run_in_threadpool(load_document, path)
+            result = await run_in_threadpool(
+                builder.ingest_document,
                 doc,
                 extract_entities=request.extract_entities,
                 create_embeddings=request.create_embeddings,
@@ -517,9 +484,11 @@ async def ingest_documents(
         elif request.directory:
             from ..ingestion.document_loader import load_documents_from_directory
 
-            docs = load_documents_from_directory(request.directory)
+            path = _resolve_ingest_path(request.directory)
+            docs = await run_in_threadpool(load_documents_from_directory, path)
             for doc in docs:
-                result = builder.ingest_document(
+                result = await run_in_threadpool(
+                    builder.ingest_document,
                     doc,
                     extract_entities=request.extract_entities,
                     create_embeddings=request.create_embeddings,
@@ -562,24 +531,30 @@ async def upload_and_ingest(
     chunk_overlap: int | None = Form(None),
     soft_max: int | None = Form(None),
     split_strategy: str | None = Form(None),
+    username: str = Depends(get_current_user),
 ):
-    logger.info(f"Received file upload: {file.filename}")
+    logger.info(f"Received file upload from {username}: {file.filename}")
 
+    max_upload_bytes = 20 * 1024 * 1024  # 20 MB
     suffix = os.path.splitext(file.filename or "")[1]
     tmp_path = None
     try:
+        # Read at most cap+1 bytes so an oversized upload never fills memory
+        content = await file.read(max_upload_bytes + 1)
+        if len(content) > max_upload_bytes:
+            raise HTTPException(status_code=413, detail="File too large (max 20 MB)")
         with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            content = await file.read()
             tmp.write(content)
             tmp_path = tmp.name
 
         from ..ingestion.document_loader import load_document
 
-        doc = load_document(tmp_path)
+        doc = await run_in_threadpool(load_document, tmp_path)
         doc.title = file.filename or doc.title
         KnowledgeGraphBuilder = _get_kg_builder()
         builder = KnowledgeGraphBuilder()
-        result = builder.ingest_document(
+        result = await run_in_threadpool(
+            builder.ingest_document,
             doc,
             extract_entities=extract_entities,
             create_embeddings=create_embeddings,
@@ -599,6 +574,8 @@ async def upload_and_ingest(
             documents_processed=1,
             results=[result],
         )
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Upload and ingest failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1211,7 +1188,8 @@ async def list_documents():
 @router.put("/documents/{document_id}", response_model=UpdateResultResponse)
 async def update_document(
     document_id: str,
-    request: UpdateDocumentRequest
+    request: UpdateDocumentRequest,
+    username: str = Depends(get_current_user),
 ):
     """增量更新文档
     
@@ -1244,7 +1222,10 @@ async def update_document(
 
 
 @router.patch("/documents/batch")
-async def batch_update_documents(request: BatchUpdateRequest):
+async def batch_update_documents(
+    request: BatchUpdateRequest,
+    username: str = Depends(get_current_user),
+):
     """批量增量更新文档"""
     logger.info(f"收到批量更新请求，共 {len(request.documents)} 个文档")
     
@@ -1273,7 +1254,10 @@ async def batch_update_documents(request: BatchUpdateRequest):
 
 
 @router.delete("/documents/{document_id}", response_model=UpdateResultResponse)
-async def delete_document(document_id: str):
+async def delete_document(
+    document_id: str,
+    username: str = Depends(get_current_user),
+):
     """删除文档及其相关数据"""
     logger.info(f"收到删除请求: {document_id}")
     
@@ -1370,7 +1354,7 @@ async def get_cache_stats():
 
 
 @router.post("/cache/clear")
-async def clear_cache():
+async def clear_cache(username: str = Depends(get_current_user)):
     """清空 LLM 缓存"""
     cache = _get_llm_cache()
     cache.clear()
@@ -1513,7 +1497,10 @@ async def get_error_detail(error_id: str):
 
 
 @router.delete("/errors")
-async def clear_errors(before: Optional[float] = Query(None, description="Clear errors before this timestamp")):
+async def clear_errors(
+    before: Optional[float] = Query(None, description="Clear errors before this timestamp"),
+    username: str = Depends(get_current_user),
+):
     """清空错误日志
     
     Args:

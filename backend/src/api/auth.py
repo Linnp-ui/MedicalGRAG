@@ -1,7 +1,5 @@
 """JWT authentication and user management."""
 
-import os
-import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -20,7 +18,14 @@ settings = get_settings()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # JWT config
-SECRET_KEY = settings.jwt_secret or os.environ.get("JWT_SECRET", "medicalgraph-dev-secret-change-in-production")
+if settings.jwt_secret:
+    SECRET_KEY = settings.jwt_secret
+elif settings.debug:
+    SECRET_KEY = "medicalgraph-dev-secret-change-in-production"
+    logger.warning("JWT_SECRET not set — using development secret because DEBUG=true")
+else:
+    # Fail fast: a guessable default secret would let anyone forge tokens
+    raise RuntimeError("JWT_SECRET must be set when DEBUG=false")
 ALGORITHM = "HS256"
 EXPIRY_HOURS = settings.jwt_expiry_hours or 24
 

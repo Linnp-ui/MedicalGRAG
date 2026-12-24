@@ -92,8 +92,10 @@ export function IngestView() {
       formData.append('soft_max', String(softMax));
       formData.append('split_strategy', splitStrategy);
 
+      const token = localStorage.getItem('medicalgraph_token');
       const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'}/ingest/upload`, {
         method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
         body: formData,
       });
       

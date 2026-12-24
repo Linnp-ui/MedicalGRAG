@@ -108,8 +108,11 @@ def delete_conversation(conversation_id: str, user_id: str) -> bool:
     results = client.execute_query(
         """
         MATCH (u:User {username: $user_id})-[:HAS_CONVERSATION]->(c:Conversation {id: $conv_id})
+        OPTIONAL MATCH (c)-[:HAS_MESSAGE]->(m:Message)
+        WITH c, collect(m) AS messages
+        FOREACH (msg IN messages | DETACH DELETE msg)
         DETACH DELETE c
-        RETURN count(c) AS deleted
+        RETURN 1 AS deleted
         """,
         {"user_id": user_id, "conv_id": conversation_id},
     )
