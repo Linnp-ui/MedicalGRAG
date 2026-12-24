@@ -96,7 +96,7 @@ class TestNormalCases:
     def test_search_nodes_basic(self, mock_get_client):
         """测试基本节点搜索"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = [
+        mock_client.search_nodes_with_score.return_value = [
             {"id": "1", "label": "Person", "properties": {"name": "张三"}}
         ]
         mock_get_client.return_value = mock_client
@@ -141,51 +141,36 @@ class TestBoundaryConditions:
 
     @patch('src.api.routes.get_neo4j_client')
     def test_large_limit_value(self, mock_get_client):
-        """测试过大的limit值"""
+        """测试过大的limit值 - 应被参数校验拒绝"""
         mock_client = Mock()
-        mock_client.get_graph_data.return_value = {
-            "nodes": [],
-            "edges": [],
-            "stats": {"total_nodes": 0, "total_edges": 0, "node_labels": [], "relationship_types": []}
-        }
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/data?limit=10000")
-        assert response.status_code == 200
+        assert response.status_code == 422
 
     @patch('src.api.routes.get_neo4j_client')
     def test_zero_limit_value(self, mock_get_client):
-        """测试limit为0"""
+        """测试limit为0 - 应被参数校验拒绝"""
         mock_client = Mock()
-        mock_client.get_graph_data.return_value = {
-            "nodes": [],
-            "edges": [],
-            "stats": {"total_nodes": 0, "total_edges": 0, "node_labels": [], "relationship_types": []}
-        }
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/data?limit=0")
-        assert response.status_code == 200
+        assert response.status_code == 422
 
     @patch('src.api.routes.get_neo4j_client')
     def test_negative_offset(self, mock_get_client):
-        """测试负数offset"""
+        """测试负数offset - 应被参数校验拒绝"""
         mock_client = Mock()
-        mock_client.get_graph_data.return_value = {
-            "nodes": [],
-            "edges": [],
-            "stats": {"total_nodes": 0, "total_edges": 0, "node_labels": [], "relationship_types": []}
-        }
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/data?offset=-1")
-        assert response.status_code == 200
+        assert response.status_code == 422
 
     @patch('src.api.routes.get_neo4j_client')
     def test_empty_search_query(self, mock_get_client):
         """测试空搜索查询"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/search?query=")
@@ -196,7 +181,7 @@ class TestBoundaryConditions:
     def test_very_long_search_query(self, mock_get_client):
         """测试超长搜索查询"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         long_query = "a" * 1000
@@ -254,8 +239,12 @@ class TestExceptionScenarios:
     """异常场景测试"""
 
     @patch('src.api.routes.get_neo4j_client')
-    def test_database_error(self, mock_get_client):
+    @patch('src.api.routes._get_graph_data_cache')
+    def test_database_error(self, mock_get_cache, mock_get_client):
         """测试数据库错误"""
+        mock_cache = Mock()
+        mock_cache.raw_get.return_value = None
+        mock_get_cache.return_value = mock_cache
         mock_client = Mock()
         mock_client.get_graph_data.side_effect = Exception("Database connection failed")
         mock_get_client.return_value = mock_client
@@ -275,19 +264,18 @@ class TestExceptionScenarios:
 
     @patch('src.api.routes.get_neo4j_client')
     def test_invalid_node_id_format(self, mock_get_client):
-        """测试无效的节点ID格式"""
+        """测试无效的节点ID格式 - 非数字ID应返回400"""
         mock_client = Mock()
-        mock_client.get_node_detail.side_effect = ValueError("Invalid ID format")
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/node/invalid_id")
-        assert response.status_code == 500
+        assert response.status_code == 400
 
     @patch('src.api.routes.get_neo4j_client')
     def test_search_error(self, mock_get_client):
         """测试搜索错误"""
         mock_client = Mock()
-        mock_client.search_nodes.side_effect = Exception("Search failed")
+        mock_client.search_nodes_with_score.side_effect = Exception("Search failed")
         mock_get_client.return_value = mock_client
 
         response = client.get("/api/v1/graph/search?query=test")
@@ -325,7 +313,7 @@ class TestSpecialCharactersAndSecurity:
     def test_special_characters_in_search(self, mock_get_client):
         """测试搜索特殊字符"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         special_chars = ["<script>", "'; DROP TABLE--", "&amp;", "\"quote\"", "'single'"]
@@ -337,7 +325,7 @@ class TestSpecialCharactersAndSecurity:
     def test_unicode_search_query(self, mock_get_client):
         """测试Unicode搜索查询"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = [
+        mock_client.search_nodes_with_score.return_value = [
             {"id": "1", "label": "Person", "properties": {"name": "张三"}}
         ]
         mock_get_client.return_value = mock_client
@@ -351,7 +339,7 @@ class TestSpecialCharactersAndSecurity:
     def test_sql_injection_attempt(self, mock_get_client):
         """测试SQL注入尝试"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         injection_attempts = [
@@ -368,7 +356,7 @@ class TestSpecialCharactersAndSecurity:
     def test_cypher_injection_attempt(self, mock_get_client):
         """测试Cypher注入尝试"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         cypher_injection = [
@@ -384,7 +372,7 @@ class TestSpecialCharactersAndSecurity:
     def test_xss_attempt(self, mock_get_client):
         """测试XSS攻击尝试"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         xss_payloads = [
@@ -448,7 +436,7 @@ class TestConcurrentRequests:
     def test_concurrent_search_requests(self, mock_get_client):
         """测试并发搜索请求"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = []
+        mock_client.search_nodes_with_score.return_value = []
         mock_get_client.return_value = mock_client
 
         results = []
@@ -503,19 +491,8 @@ class TestQueryResultGraph:
 
     @patch('src.api.routes.get_neo4j_client')
     def test_query_result_graph_empty_nodes(self, mock_get_client):
-        """测试空节点列表"""
+        """测试空节点列表 - 空 node_ids 应被校验拒绝"""
         mock_client = Mock()
-        mock_client.get_node_neighbors.return_value = {
-            "nodes": [],
-            "edges": [],
-            "center_node": "1"
-        }
-        mock_client.execute_query.return_value = [{
-            "total_nodes": 0,
-            "total_edges": 0,
-            "node_labels": [],
-            "relationship_types": []
-        }]
         mock_get_client.return_value = mock_client
 
         response = client.post(
@@ -526,7 +503,7 @@ class TestQueryResultGraph:
                 "max_depth": 2
             }
         )
-        assert response.status_code == 200
+        assert response.status_code == 422
 
     @patch('src.api.routes.get_neo4j_client')
     def test_query_result_graph_max_depth_boundary(self, mock_get_client):
@@ -585,7 +562,7 @@ class TestResponseFormat:
     def test_search_response_structure(self, mock_get_client):
         """测试搜索响应结构"""
         mock_client = Mock()
-        mock_client.search_nodes.return_value = [
+        mock_client.search_nodes_with_score.return_value = [
             {"id": "1", "label": "Person", "properties": {"name": "张三"}}
         ]
         mock_get_client.return_value = mock_client
@@ -617,6 +594,47 @@ class TestResponseFormat:
         assert "neighbors" in data
         assert "incoming" in data["relationships"]
         assert "outgoing" in data["relationships"]
+
+
+class TestGraphRetrievalFallback:
+    """图谱检索：生成查询为空时回退到实体名匹配"""
+
+    @patch('src.chains.cypher_gen.CypherGenerator')
+    @patch('src.api.routes.get_neo4j_client')
+    def test_fallback_when_generated_query_returns_nothing(self, mock_get_client, mock_gen_cls):
+        mock_client = Mock()
+        mock_client.get_schema.return_value = "(:Disease)-[:INDICATES]->(:Symptom)"
+        mock_client.execute_query.side_effect = [
+            [],  # LLM 生成的查询无结果
+            [{"entity": "高血压", "labels": ["Entity", "Disease"], "chunk_ids": ["c1"]}],
+        ]
+        mock_get_client.return_value = mock_client
+        mock_gen_cls.return_value.generate.return_value = "MATCH (d:Disease {name: '高血压'}) RETURN d"
+
+        response = client.post("/api/v1/retrieval/graph?query=高血压")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["fallback"] is not None
+        assert data["results"][0]["entity"] == "高血压"
+        assert mock_client.execute_query.call_args_list[1].args[1] == {"query": "高血压"}
+
+    @patch('src.chains.cypher_gen.CypherGenerator')
+    @patch('src.api.routes.get_neo4j_client')
+    def test_no_fallback_when_generated_query_has_results(self, mock_get_client, mock_gen_cls):
+        mock_client = Mock()
+        mock_client.get_schema.return_value = "(:Disease)-[:INDICATES]->(:Symptom)"
+        mock_client.execute_query.return_value = [{"Symptoms": "头痛"}]
+        mock_get_client.return_value = mock_client
+        mock_gen_cls.return_value.generate.return_value = "MATCH (d:Disease)-[:INDICATES]->(s) RETURN s"
+
+        response = client.post("/api/v1/retrieval/graph?query=高血压")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["fallback"] is None
+        assert data["results"] == [{"Symptoms": "头痛"}]
+        assert mock_client.execute_query.call_count == 1
 
 
 if __name__ == "__main__":

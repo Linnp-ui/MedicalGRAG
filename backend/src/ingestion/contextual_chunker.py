@@ -147,8 +147,8 @@ class LateChunkingAdapter:
                 return [encode_func(c.content) for c in chunks]
             except Exception as fallback_e:
                 logger.warning(f"Fallback encoding also failed: {fallback_e}")
-                empty_dim = 1536
-                return [[0.0] * empty_dim for _ in chunks]
+                from ..core.config import get_settings
+                return [[0.0] * get_settings().embedding_dimensions for _ in chunks]
 
     def _mean_pool(self, vectors: List[float]) -> List[float]:
         if not vectors:

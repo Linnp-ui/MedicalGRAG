@@ -137,6 +137,25 @@ class TestIncrementalUpdater:
         assert result.success is False
         assert "delete error" in result.message
 
+    def test_delete_document_removes_document_node_and_orphan_entities(self, mock_deps):
+        mock_deps["neo4j"].execute_query.side_effect = [
+            [{"name": "高血压"}, {"name": "头痛"}],  # 文档关联的实体
+            [],  # 清理 source_document 节点
+            [],  # 删除分块
+            [],  # 删除 Document 节点
+            [],  # 清理孤立实体
+            [],  # 删除版本记录
+        ]
+
+        updater = IncrementalUpdater()
+        result = updater.delete_document("doc1")
+
+        assert result.success is True
+        calls = mock_deps["neo4j"].execute_query.call_args_list
+        assert any("MATCH (d:Document {id: $doc_id}) DETACH DELETE d" in c.args[0] for c in calls)
+        orphan_call = next(c for c in calls if "NOT (e)<-[:CONTAINS_ENTITY]-(:Chunk)" in c.args[0])
+        assert orphan_call.args[1] == {"names": ["高血压", "头痛"]}
+
     def test_get_document_version_found(self, mock_deps):
         mock_deps["neo4j"].execute_query.return_value = [
             {"document_id": "doc1", "version": 3,

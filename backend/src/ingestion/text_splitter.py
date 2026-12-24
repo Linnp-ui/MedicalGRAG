@@ -61,6 +61,8 @@ CJK_SEPARATORS = [
 
 class TextSplitter:
 
+    _SENTENCE_BOUNDARIES = "。！？；\n.!?;\r"
+
     def __init__(
         self,
         chunk_size: int = 512,
@@ -158,7 +160,8 @@ class TextSplitter:
                     continue
 
                 if current_size >= self.soft_max and current_chunks:
-                    merged.append(sep.join(current_chunks))
+                    # 保留被 split 丢弃的分隔符，避免句子/段落边界丢失
+                    merged.append(sep.join(current_chunks) + sep)
                     current_chunks = self._apply_overlap(current_chunks)
                     current_size = sum(len(c) for c in current_chunks) + len(current_chunks) - 1
 
@@ -166,7 +169,8 @@ class TextSplitter:
                 current_size += part_size + len(sep)
 
             if current_chunks:
-                merged.append(sep.join(current_chunks))
+                tail = sep if remaining.endswith(sep) else ""
+                merged.append(sep.join(current_chunks) + tail)
 
             all_ok = True
             for m in merged:
@@ -629,19 +633,36 @@ class TextSplitter:
     ) -> List[TextChunk]:
         chunks = []
         text_length = len(text)
-        step = self.chunk_size - self.chunk_overlap
+        start = 0
+        index = start_index
 
-        for i in range(0, text_length, step):
-            chunk_text = text[i:i + self.chunk_size]
+        while start < text_length:
+            end = min(start + self.chunk_size, text_length)
+            if end < text_length:
+                # 在窗口末尾附近回退到最近的句子边界，避免从句子中间切断
+                search_start = max(start + 1, end - min(100, end - start))
+                region = text[search_start:end]
+                best_pos = -1
+                for boundary in self._SENTENCE_BOUNDARIES:
+                    pos = region.rfind(boundary)
+                    if pos > best_pos:
+                        best_pos = pos
+                if best_pos >= 0 and search_start + best_pos + 1 - start >= self.chunk_size // 2:
+                    end = search_start + best_pos + 1
+
             chunks.append(
                 TextChunk(
-                    id=f"{document_id}_chunk_{start_index + i}",
-                    content=chunk_text,
+                    id=f"{document_id}_chunk_{index}",
+                    content=text[start:end],
                     document_id=document_id,
-                    index=start_index + i,
+                    index=index,
                     metadata={"source": source, "strategy": self.strategy.value},
                 )
             )
+            index += 1
+            if end >= text_length:
+                break
+            start = max(end - self.chunk_overlap, start + 1)
 
         return chunks
 

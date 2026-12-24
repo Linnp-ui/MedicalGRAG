@@ -70,11 +70,16 @@ class DRIFTSearch:
         local_count = sum(1 for ind in local_indicators if ind in query_lower)
         numeric_count = sum(1 for ind in numeric_indicators if ind in query_lower)
         
+        # 总结/概述类问题即使夹带局部词（如“治疗”）也应按全局处理
+        summary_indicators = ["总结", "概述", "总览", "概况", "全面", "整体"]
+        if any(ind in query_lower for ind in summary_indicators):
+            return "global"
+        # 数量/统计/排名类问题需要落到实体上，优先于普通全局词
+        if numeric_count > 0:
+            return "local"
         if global_count > local_count:
             return "global"
         elif local_count > global_count:
-            return "local"
-        elif numeric_count > 0:
             return "local"
         elif local_count == global_count and local_count > 0:
             # 边界情况：关键词计数相同时，优先走 local（更常见的查询模式）
@@ -234,6 +239,7 @@ class DRIFTSearch:
             "search_type": "hybrid",
             "query": query,
             "alpha": alpha,
+            "alpha_used": alpha,
             "vector_results": vector_results,
             "graph_results": graph_results,
             "combined_results": combined_results,
@@ -274,6 +280,7 @@ class DRIFTSearch:
             "search_type": "hybrid",
             "query": query,
             "alpha": alpha,
+            "alpha_used": alpha,
             "vector_results": vector_results,
             "graph_results": graph_results,
             "combined_results": combined_results,

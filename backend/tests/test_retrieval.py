@@ -3,6 +3,10 @@ import os
 from pathlib import Path
 import time
 
+if __name__ != "__main__":
+    import pytest
+    pytest.skip("standalone retrieval script, not a pytest module", allow_module_level=True)
+
 backend_dir = Path(__file__).parent.parent
 sys.path.insert(0, str(backend_dir / 'src'))
 os.chdir(backend_dir)

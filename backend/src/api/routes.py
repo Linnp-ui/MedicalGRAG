@@ -392,6 +392,10 @@ async def upload_and_ingest(
     file: UploadFile = File(...),
     extract_entities: bool = Form(True),
     create_embeddings: bool = Form(True),
+    chunk_size: int | None = Form(None),
+    chunk_overlap: int | None = Form(None),
+    soft_max: int | None = Form(None),
+    split_strategy: str | None = Form(None),
 ):
     logger.info(f"Received file upload: {file.filename}")
 
@@ -406,12 +410,17 @@ async def upload_and_ingest(
         from ..ingestion.document_loader import load_document
 
         doc = load_document(tmp_path)
+        doc.title = file.filename or doc.title
         KnowledgeGraphBuilder = _get_kg_builder()
         builder = KnowledgeGraphBuilder()
         result = builder.ingest_document(
             doc,
             extract_entities=extract_entities,
             create_embeddings=create_embeddings,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            soft_max=soft_max,
+            split_strategy=split_strategy,
         )
 
         with _kg_builder_stats_lock:
@@ -462,7 +471,21 @@ async def graph_search(query: str):
 
         results = client.execute_query(cypher) if cypher else []
 
-        return {"cypher": cypher, "results": results}
+        # LLM 生成的查询常因关系类型/方向与实际数据不符而返回空，回退到实体名匹配
+        fallback_cypher = None
+        if not results:
+            fallback_cypher = """
+            MATCH (e:Entity)
+            WHERE size(e.name) >= 2
+              AND (toLower($query) CONTAINS toLower(e.name) OR toLower(e.name) CONTAINS toLower($query))
+            OPTIONAL MATCH (e)<-[:CONTAINS_ENTITY]-(c:Chunk)
+            RETURN e.name AS entity, labels(e) AS labels,
+                   collect(DISTINCT c.id)[0..3] AS chunk_ids
+            LIMIT 10
+            """
+            results = client.execute_query(fallback_cypher, {"query": query})
+
+        return {"cypher": cypher, "fallback": fallback_cypher, "results": results}
     except Exception as e:
         logger.error(f"Graph search failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -472,7 +495,7 @@ async def graph_search(query: str):
 async def hybrid_search(request: HybridSearchRequest):
     try:
         DRIFTSearch = _get_drift_search()
-        searcher = DRIFTSearch()
+        searcher = DRIFTSearch(vector_top_k=request.top_k, graph_top_k=request.top_k)
         results = searcher.hybrid_search(request.query, alpha=request.alpha)
         return HybridSearchResponse(**results)
     except Exception as e:
@@ -483,7 +506,7 @@ async def hybrid_search(request: HybridSearchRequest):
 @router.get("/graph/data", response_model=GraphDataResponse)
 async def get_graph_data(
     node_label: str | None = Query(default=None, max_length=128),
-    limit: int = Query(default=500, ge=1, le=1000),
+    limit: int = Query(default=500, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
 ):
     """获取图谱数据"""
@@ -996,6 +1019,27 @@ async def summarize_query_context(query: str):
 
 
 # ─── 增量更新 API ────────────────────────────────────────────────────────────────
+
+
+@router.get("/documents")
+async def list_documents():
+    """列出已入库文档及其分块、实体数量"""
+    try:
+        client = get_neo4j_client()
+        return client.execute_query(
+            """
+            MATCH (d:Document)
+            OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:Chunk)
+            OPTIONAL MATCH (c)-[:CONTAINS_ENTITY]->(e:Entity)
+            RETURN d.id AS id, d.title AS title, d.created_at AS created_at,
+                   d.updated_at AS updated_at, count(DISTINCT c) AS chunks,
+                   count(DISTINCT e) AS entities
+            ORDER BY d.created_at DESC
+            """
+        )
+    except Exception as e:
+        logger.error(f"列出文档失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.put("/documents/{document_id}", response_model=UpdateResultResponse)

@@ -46,6 +46,92 @@ class Relationship:
     properties: Dict[str, Any]
 
 
+# 抽取质量过滤参数
+MIN_ENTITY_CONFIDENCE = 0.65
+MIN_ENTITY_NAME_LENGTH = 2
+_NAME_STRIP_CHARS = ' \t\n\r，。；：、,.!?;:()（）[]【】"\'“”‘’'
+
+def _normalize_entity_name(name: Optional[str]) -> str:
+    """空白折叠并去掉首尾标点"""
+    return " ".join((name or "").split()).strip(_NAME_STRIP_CHARS)
+
+
+def filter_extraction_results(
+    text: str,
+    entities: List[Entity],
+    relationships: List[Relationship],
+    allowed_entity_types: Optional[set] = None,
+    min_confidence: float = MIN_ENTITY_CONFIDENCE,
+) -> tuple[List[Entity], List[Relationship]]:
+    """对单个文本块的抽取结果做规范化、接地校验和去重，保证入库实体质量。
+
+    - 名称做空白折叠/去首尾标点，长度不足丢弃
+    - 名称必须在原文出现（忽略大小写和空白），过滤模型幻觉实体
+    - 置信度低于阈值丢弃（LLM 实体无置信度时视为 1.0）
+    - 类型不在白名单时降级为 Entity，避免污染本体
+    - 关系仅保留两端实体均存活、非自环且不重复的边
+    """
+    compact_text = "".join(text.split()).lower()
+    kept_entities: List[Entity] = []
+    seen_names: set[str] = set()
+    dropped = {"invalid_name": 0, "ungrounded": 0, "low_confidence": 0, "duplicate": 0}
+
+    for entity in entities:
+        name = _normalize_entity_name(entity.name)
+        if len(name) < MIN_ENTITY_NAME_LENGTH:
+            dropped["invalid_name"] += 1
+            continue
+
+        key = name.lower()
+        if key in seen_names:
+            dropped["duplicate"] += 1
+            continue
+
+        try:
+            confidence = float(entity.properties.get("confidence", 1.0))
+        except (TypeError, ValueError):
+            confidence = 1.0
+        if confidence < min_confidence:
+            dropped["low_confidence"] += 1
+            continue
+
+        if "".join(name.split()).lower() not in compact_text:
+            dropped["ungrounded"] += 1
+            continue
+
+        if allowed_entity_types and entity.type not in allowed_entity_types:
+            entity.type = "Entity"
+            entity.types = ["Entity"]
+
+        entity.name = name
+        seen_names.add(key)
+        kept_entities.append(entity)
+
+    kept_relationships: List[Relationship] = []
+    seen_relationships: set = set()
+    for rel in relationships:
+        source = _normalize_entity_name(rel.source)
+        target = _normalize_entity_name(rel.target)
+        if source.lower() == target.lower():
+            continue
+        if source.lower() not in seen_names or target.lower() not in seen_names:
+            continue
+        rel_key = (source.lower(), target.lower(), rel.type)
+        if rel_key in seen_relationships:
+            continue
+        seen_relationships.add(rel_key)
+        rel.source = source
+        rel.target = target
+        kept_relationships.append(rel)
+
+    if any(dropped.values()):
+        logger.info(
+            f"Extraction QA: kept {len(kept_entities)}/{len(entities)} entities, "
+            f"{len(kept_relationships)}/{len(relationships)} relationships, dropped={dropped}"
+        )
+    return kept_entities, kept_relationships
+
+
 class KnowledgeGraphBuilder:
     """Build knowledge graph from documents"""
 
@@ -149,6 +235,10 @@ class KnowledgeGraphBuilder:
         extract_entities: bool = True,
         create_embeddings: bool = True,
         skip_duplicate: bool = True,
+        chunk_size: int | None = None,
+        chunk_overlap: int | None = None,
+        soft_max: int | None = None,
+        split_strategy: str | None = None,
     ) -> Dict[str, Any]:
         """将文档摄入到知识图谱
 
@@ -157,6 +247,10 @@ class KnowledgeGraphBuilder:
             extract_entities: 是否提取实体和关系
             create_embeddings: 是否创建文本块嵌入
             skip_duplicate: 是否跳过重复文档（基于内容hash）
+            chunk_size: 分块大小，缺省用配置值
+            chunk_overlap: 分块重叠，缺省用配置值
+            soft_max: 分块软阈值，缺省用配置值
+            split_strategy: 分块策略名，缺省用配置值
 
         Returns:
             摄入结果，包含文档ID、创建的文本块数、提取的实体数和创建的关系数
@@ -219,7 +313,7 @@ class KnowledgeGraphBuilder:
         # 分割文档为文本块
         from .text_splitter import TextSplitter, SplitStrategy, select_chunking_strategy
 
-        strategy_name = settings.split_strategy
+        strategy_name = split_strategy or settings.split_strategy
         if strategy_name == "auto":
             strategy = select_chunking_strategy(document.content, settings.domain)
         else:
@@ -227,10 +321,15 @@ class KnowledgeGraphBuilder:
 
         logger.info(f"Using chunking strategy: {strategy.value} for document {document.id}")
 
+        effective_size = chunk_size or settings.chunk_size
+        effective_overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
+        if effective_overlap >= effective_size:
+            effective_overlap = max(0, effective_size - 1)
+
         splitter = TextSplitter(
-            chunk_size=settings.chunk_size,
-            chunk_overlap=settings.chunk_overlap,
-            soft_max=settings.soft_max,
+            chunk_size=effective_size,
+            chunk_overlap=effective_overlap,
+            soft_max=soft_max or settings.soft_max,
             strategy=strategy,
         )
         chunks = splitter.split_text(document.content, document.id)
@@ -413,9 +512,16 @@ class KnowledgeGraphBuilder:
         settings = get_settings()
 
         if settings.domain == "medical" and self.use_ner and self.ner:
-            return self._extract_with_ner(chunk)
+            entities, relationships = self._extract_with_ner(chunk)
+        else:
+            entities, relationships = self._extract_with_llm(chunk)
 
-        return self._extract_with_llm(chunk)
+        return filter_extraction_results(
+            chunk.content,
+            entities,
+            relationships,
+            allowed_entity_types=self._medical_entity_types if settings.domain == "medical" else None,
+        )
 
     def _extract_with_ner(
         self, chunk: TextChunk

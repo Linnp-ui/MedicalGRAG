@@ -95,11 +95,38 @@ class IncrementalUpdater:
     def delete_document(self, document_id: str) -> UpdateResult:
         """删除文档及其相关数据"""
         logger.info(f"删除文档: {document_id}")
-        
+
         try:
+            # 先记录该文档涉及的实体，删除分块后只清理不再被其他分块引用的
+            entity_names = [
+                r["name"]
+                for r in self.neo4j_client.execute_query(
+                    """
+                    MATCH (:Document {id: $doc_id})-[:HAS_CHUNK]->(:Chunk)-[:CONTAINS_ENTITY]->(e:Entity)
+                    RETURN DISTINCT e.name AS name
+                    """,
+                    {"doc_id": document_id},
+                )
+            ]
+
             self._cleanup_document(document_id)
+            # _cleanup_document 只清理带 source_document 的节点，文档节点本身需单独删除
+            self.neo4j_client.execute_query(
+                "MATCH (d:Document {id: $doc_id}) DETACH DELETE d",
+                {"doc_id": document_id},
+            )
+            if entity_names:
+                self.neo4j_client.execute_query(
+                    """
+                    MATCH (e:Entity)
+                    WHERE e.name IN $names AND NOT (e)<-[:CONTAINS_ENTITY]-(:Chunk)
+                    DETACH DELETE e
+                    """,
+                    {"names": entity_names},
+                )
+
             self._delete_version_record(document_id)
-            
+
             return UpdateResult(
                 document_id=document_id,
                 success=True,

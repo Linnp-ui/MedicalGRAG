@@ -193,6 +193,7 @@ class EntityChunksResponse(BaseModel):
 class HybridSearchRequest(BaseModel):
     query: str = Field(..., description="Search query", min_length=1, max_length=2000)
     alpha: float = Field(default=0.5, ge=0.0, le=1.0, description="Weight for vector search (0=graph only, 1=vector only)")
+    top_k: int = Field(default=5, ge=1, le=50, description="Results per retriever")
 
 
 class HybridSearchResponse(BaseModel):

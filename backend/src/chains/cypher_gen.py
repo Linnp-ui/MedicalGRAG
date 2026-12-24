@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional
 
 from langchain_openai import ChatOpenAI
@@ -10,6 +11,18 @@ from ..core.circuit_breaker import get_circuit_breaker
 
 LLM_TIMEOUT_SECONDS = 30
 LLM_MAX_RETRIES = 2
+
+# LLM 常把 Cypher 包在 ```cypher ... ``` 代码块里，直接执行会导致 Neo4j 语法错误
+_FENCE_PATTERN = re.compile(r"```(?:cypher)?\s*\n?(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def clean_cypher(raw: str) -> str:
+    """去掉 LLM 输出中的 Markdown 代码块包裹，返回可执行的 Cypher"""
+    text = (raw or "").strip()
+    match = _FENCE_PATTERN.search(text)
+    if match:
+        text = match.group(1)
+    return text.strip()
 
 
 class CypherGenerator:
@@ -78,7 +91,7 @@ class CypherGenerator:
             cypher = chain.invoke({"question": question})
             circuit_breaker.record_success()
             logger.info(f"Generated Cypher: {cypher[:100]}...")
-            return cypher.strip()
+            return clean_cypher(cypher)
         except Exception as e:
             circuit_breaker.record_failure()
             logger.error(f"Cypher generation failed: {e}")
@@ -111,7 +124,7 @@ class CypherGenerator:
 
         try:
             cypher = chain.invoke({"question": question})
-            return cypher.strip()
+            return clean_cypher(cypher)
         except Exception as e:
             logger.error(f"Cypher generation with context failed: {e}")
             return ""

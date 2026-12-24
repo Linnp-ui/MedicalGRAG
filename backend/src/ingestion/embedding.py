@@ -36,14 +36,20 @@ class EmbeddingClient:
                 raise ImportError("openai is required for embeddings")
         return self._client
 
+    def _create_embeddings(self, input: Any):
+        client = self._get_client()
+        kwargs = {"model": self.model, "input": input}
+        if self.dimensions:
+            try:
+                return client.embeddings.create(**kwargs, dimensions=self.dimensions)
+            except Exception:
+                # 部分兼容接口（如 SiliconFlow 的 BGE 系列）不支持 dimensions 参数
+                return client.embeddings.create(**kwargs)
+        return client.embeddings.create(**kwargs)
+
     def embed_text(self, text: str) -> List[float]:
         """Get embedding for a single text"""
-        client = self._get_client()
-        response = client.embeddings.create(
-            model=self.model,
-            input=text,
-            dimensions=self.dimensions,
-        )
+        response = self._create_embeddings(text)
         return response.data[0].embedding
 
     def embed_texts(self, texts: List[str]) -> List[List[float]]:
@@ -51,12 +57,7 @@ class EmbeddingClient:
         if not texts:
             return []
 
-        client = self._get_client()
-        response = client.embeddings.create(
-            model=self.model,
-            input=texts,
-            dimensions=self.dimensions,
-        )
+        response = self._create_embeddings(texts)
         return [item.embedding for item in response.data]
 
     def get_embedding_dimension(self) -> int:

@@ -101,6 +101,15 @@ class TestRecursiveSplit:
         chunks = splitter.split_text(text, "doc1")
         assert len(chunks) >= 10
 
+    def test_large_paragraph_prefers_sentence_boundary(self):
+        sentence = "患者出现头痛、恶心等症状，需要进一步检查。"
+        text = sentence * 60
+        splitter = TextSplitter(strategy=SplitStrategy.RECURSIVE, chunk_size=100, chunk_overlap=10)
+        chunks = splitter.split_text(text, "doc1")
+        assert len(chunks) > 1
+        # 除最后一块外都应结束在句号处，而不是句子中间
+        assert all(c.content.rstrip().endswith("。") for c in chunks[:-1])
+
 # ---------------------------------------------------------------------------
 # 原有策略兼容
 # ---------------------------------------------------------------------------

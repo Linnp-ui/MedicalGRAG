@@ -201,8 +201,10 @@ class Neo4jClient:
             LIMIT $limit
             """
         else:
+            # 可视化按文件聚合：Chunk 不单独成节点，一个文件(Document)一个节点
             node_query = """
             MATCH (n)
+            WHERE NOT n:Chunk
             WITH n, COUNT { (n)--() } as degree
             RETURN n, id(n) as node_id, degree, labels(n) as labels
             ORDER BY degree DESC
@@ -262,6 +264,23 @@ class Neo4jClient:
                     'to': str(edge_data['to_id']),
                     'type': edge_data['rel_type'],
                     'properties': edge_data.get('props') or {}
+                })
+
+            # Chunk 折叠进所属 Document：把 Document->Chunk->实体 聚合为 Document -> 实体
+            agg_query = """
+            MATCH (d:Document)-[:HAS_CHUNK]->(:Chunk)-[r:CONTAINS_ENTITY]->(e)
+            WHERE id(d) IN $node_ids AND id(e) IN $node_ids
+            RETURN DISTINCT id(d) as from_id, id(e) as to_id, type(r) as rel_type
+            """
+            agg_result = session.run(agg_query, node_ids=[int(nid) for nid in node_ids])
+            for record in agg_result:
+                edge_data = record.data()
+                edges.append({
+                    'id': f"agg-{edge_data['from_id']}-{edge_data['to_id']}",
+                    'from': str(edge_data['from_id']),
+                    'to': str(edge_data['to_id']),
+                    'type': edge_data['rel_type'],
+                    'properties': {}
                 })
             
             stats_query = """

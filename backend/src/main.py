@@ -1,3 +1,8 @@
+import os
+
+# neo4j imports numpy, whose OpenBLAS reserves ~30MB per CPU core on import
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import uuid
 import time
 from contextlib import asynccontextmanager
@@ -5,6 +10,7 @@ from collections import defaultdict
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from loguru import logger
 
@@ -154,6 +160,10 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestIDMiddleware)
 
     app.include_router(router, prefix="/api/v1", tags=["GraphRAG"])
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return RedirectResponse(url="/docs")
 
     return app
 
