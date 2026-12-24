@@ -97,31 +97,33 @@ export default function PromptBar({
             placeholder={placeholder}
             rows={rows}
             maxLength={2000}
-            className="w-full pl-4 pr-24 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all text-sm resize-none overflow-hidden"
+            className="block w-full pl-4 pr-24 py-3 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500/50 focus:border-indigo-500 transition-all text-sm resize-none overflow-hidden"
             disabled={disabled}
           />
-          <button
-            type="button"
-            title="添加附件"
-            disabled={disabled}
-            onClick={() => fileInputRef.current?.click()}
-            className="absolute right-12 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-indigo-600 disabled:opacity-40 transition-colors shrink-0"
-          >
-            <Paperclip className="w-4 h-4" />
-          </button>
-          <button
-            type="submit"
-            disabled={!value.trim() || disabled}
-            className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 transition-all shrink-0"
-          >
-            <motion.div
-              initial={false}
-              animate={disabled || !value.trim() ? {} : { scale: [1, 1.05, 1] }}
-              transition={{ repeat: disabled || !value.trim() ? 0 : Infinity, repeatType: 'mirror', duration: 2 }}
+          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+            <button
+              type="button"
+              title="添加附件"
+              disabled={disabled}
+              onClick={() => fileInputRef.current?.click()}
+              className="p-1.5 text-slate-400 hover:text-indigo-600 disabled:opacity-40 transition-colors shrink-0"
             >
-              <Send className="w-4 h-4" />
-            </motion.div>
-          </button>
+              <Paperclip className="w-4 h-4" />
+            </button>
+            <button
+              type="submit"
+              disabled={!value.trim() || disabled}
+              className="p-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 disabled:opacity-40 disabled:hover:bg-indigo-600 transition-all shrink-0"
+            >
+              <motion.div
+                initial={false}
+                animate={disabled || !value.trim() ? {} : { scale: [1, 1.05, 1] }}
+                transition={{ repeat: disabled || !value.trim() ? 0 : Infinity, repeatType: 'mirror', duration: 2 }}
+              >
+                <Send className="w-4 h-4" />
+              </motion.div>
+            </button>
+          </div>
         </div>
       </form>
     </div>
