@@ -114,15 +114,18 @@ def _make_hashable(obj: Any) -> Any:
 
 
 _llm_cache: Optional[LLMCache] = None
+_llm_cache_lock = threading.Lock()
 
 
 def get_llm_cache() -> LLMCache:
-    """获取 LLM 缓存单例"""
+    """获取 LLM 缓存单例（线程安全，双重检查锁定）"""
     global _llm_cache
     if _llm_cache is None:
-        from .config import get_settings
-        settings = get_settings()
-        _llm_cache = LLMCache(max_size=settings.llm_cache_max_size)
+        with _llm_cache_lock:
+            if _llm_cache is None:
+                from .config import get_settings
+                settings = get_settings()
+                _llm_cache = LLMCache(max_size=settings.llm_cache_max_size)
     return _llm_cache
 
 
