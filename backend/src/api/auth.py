@@ -105,15 +105,6 @@ async def get_current_user(
     return username
 
 
-async def get_optional_user(
-    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-) -> Optional[str]:
-    """Like get_current_user but returns None instead of raising."""
-    if credentials is None:
-        return None
-    return decode_token(credentials.credentials)
-
-
 # ─── User store (Neo4j) ───────────────────────────────────────────────────────
 
 def _get_neo4j():
@@ -122,23 +113,26 @@ def _get_neo4j():
 
 
 def create_user(username: str, password: str) -> UserResponse:
-    """Create a new user in Neo4j."""
+    """Create a new user in Neo4j. Unique constraint closes the check-then-create race."""
     client = _get_neo4j()
     password_hash = hash_password(password)
 
-    # Check if exists
-    existing = client.execute_query(
-        "MATCH (u:User {username: $username}) RETURN u.username LIMIT 1",
-        {"username": username},
+    client.execute_query(
+        "CREATE CONSTRAINT user_username IF NOT EXISTS "
+        "FOR (u:User) REQUIRE u.username IS UNIQUE"
     )
-    if existing:
-        raise HTTPException(status_code=400, detail="Username already exists")
 
     created_at = datetime.utcnow().isoformat()
-    client.execute_query(
-        "CREATE (u:User {username: $username, password_hash: $hash, created_at: $created_at})",
-        {"username": username, "hash": password_hash, "created_at": created_at},
-    )
+    try:
+        client.execute_query(
+            "CREATE (u:User {username: $username, password_hash: $hash, created_at: $created_at})",
+            {"username": username, "hash": password_hash, "created_at": created_at},
+        )
+    except Exception as e:
+        # Unique constraint violation = a concurrent request created the same user first
+        if "already exists" in str(e) or "constraint" in str(e).lower():
+            raise HTTPException(status_code=400, detail="Username already exists") from e
+        raise
     logger.info(f"User created: {username}")
     return UserResponse(username=username, created_at=created_at)
 

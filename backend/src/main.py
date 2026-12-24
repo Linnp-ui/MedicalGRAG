@@ -143,8 +143,8 @@ def create_app() -> FastAPI:
     )
 
     # Read allowed origins from env, fall back to permissive for dev
-    cors_origins = settings.cors_origins if hasattr(settings, 'cors_origins') and settings.cors_origins else ["*"]
-    allow_creds = settings.cors_allow_credentials if hasattr(settings, 'cors_allow_credentials') else False
+    cors_origins = settings.cors_origins or ["*"]
+    allow_creds = settings.cors_allow_credentials
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins,
@@ -169,21 +169,3 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    settings = get_settings()
-    uvicorn.run(
-        "src.main:app",
-        host=settings.app_host,
-        port=settings.app_port,
-        reload=settings.debug,
-        workers=4,
-        loop="uvloop",
-        http="httptools",
-        limit_concurrency=1000,
-        limit_max_requests=10000,
-        timeout_keep_alive=30,
-    )

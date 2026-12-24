@@ -6,6 +6,7 @@ for both backend and frontend errors.
 
 import time
 import threading
+import uuid
 import hashlib
 from datetime import datetime, timedelta
 from typing import Optional, Dict, List, Any
@@ -83,7 +84,6 @@ class ErrorLogCollector:
 
     def _generate_error_id(self) -> str:
         """Generate a unique error ID."""
-        import uuid
         return f"err_{uuid.uuid4().hex[:12]}"
 
     def record_error(

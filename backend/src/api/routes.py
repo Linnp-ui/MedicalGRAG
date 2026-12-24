@@ -224,9 +224,8 @@ async def get_messages(
     username: str = Depends(get_current_user),
 ):
     """Get messages for a conversation."""
-    # Verify ownership
-    convs = chat_store.get_conversations(username)
-    if not any(c["id"] == conv_id for c in convs):
+    # Verify ownership without loading every conversation
+    if not chat_store.owns_conversation(username, conv_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
     return {"messages": chat_store.get_messages(conv_id)}
 
@@ -238,9 +237,8 @@ async def add_message(
     username: str = Depends(get_current_user),
 ):
     """Add a message to a conversation."""
-    # Verify ownership
-    convs = chat_store.get_conversations(username)
-    if not any(c["id"] == conv_id for c in convs):
+    # Verify ownership without loading every conversation
+    if not chat_store.owns_conversation(username, conv_id):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     role = request.get("role", "user")
@@ -783,23 +781,28 @@ async def get_query_result_graph(request: QueryResultRequest):
     """获取查询结果图谱"""
     try:
         client = get_neo4j_client()
-        
+
         all_nodes = {}
         all_edges = {}
-        
+
+        # One hop query per seed id; run off the event loop (Neo4j driver is sync)
         for node_id in request.node_ids:
-            neighbor_data = client.get_node_neighbors(
+            neighbor_data = await run_in_threadpool(
+                client.get_node_neighbors,
                 node_id=node_id,
-                depth=request.max_depth
+                depth=request.max_depth,
             )
-            
+
             for node in neighbor_data.get('nodes', []):
                 all_nodes[node['id']] = node
-            
+
             for edge in neighbor_data.get('edges', []):
                 all_edges[edge['id']] = edge
-        
-        stats_query = """
+
+        stats = _get_graph_data_cache().raw_get(f"stats:{request.node_ids}:{request.max_depth}")
+        if stats is None:
+            # Full-graph stats are expensive; cache instead of recomputing per call
+            stats_query = """
         MATCH (n)
         WITH count(n) as total_nodes
         MATCH ()-[r]->()
@@ -809,19 +812,20 @@ async def get_query_result_graph(request: QueryResultRequest):
         CALL db.relationshipTypes() YIELD relationshipType
         RETURN total_nodes, total_edges, node_labels, collect(relationshipType) as relationship_types
         """
-        
-        stats_result = client.execute_query(stats_query)
-        stats_data = stats_result[0] if stats_result else {}
-        
-        return {
-            'nodes': list(all_nodes.values()),
-            'edges': list(all_edges.values()),
-            'stats': {
+            stats_result = await run_in_threadpool(client.execute_query, stats_query)
+            stats_data = stats_result[0] if stats_result else {}
+            stats = {
                 'total_nodes': stats_data.get('total_nodes', 0),
                 'total_edges': stats_data.get('total_edges', 0),
                 'node_labels': stats_data.get('node_labels', []),
                 'relationship_types': stats_data.get('relationship_types', [])
             }
+            _get_graph_data_cache().raw_set(f"stats:{request.node_ids}:{request.max_depth}", stats)
+
+        return {
+            'nodes': list(all_nodes.values()),
+            'edges': list(all_edges.values()),
+            'stats': stats
         }
     except Exception as e:
         logger.error(f"Failed to get query result graph: {e}")
@@ -1539,75 +1543,37 @@ async def get_active_processes():
     return {"active_processes": active, "count": len(active)}
 
 
-_feedback_store: List[Dict[str, Any]] = []
-_feedback_lock = threading.Lock()
-
-
 @router.post("/feedback", response_model=FeedbackResponse)
 async def submit_feedback(
     request: FeedbackRequest,
     username: str = Depends(get_current_user),
 ):
-    import uuid
-    feedback_id = str(uuid.uuid4())
-    entry = {
-        "feedback_id": feedback_id,
-        "user": username,
-        "question": request.question,
-        "answer": request.answer,
-        "rating": request.rating,
-        "corrected_answer": request.corrected_answer,
-        "session_id": request.session_id,
-        "metadata": request.metadata,
-        "timestamp": time.time(),
-    }
-    with _feedback_lock:
-        _feedback_store.append(entry)
-        if len(_feedback_store) > 10000:
-            _feedback_store.pop(0)
-    logger.info(f"Feedback recorded: {feedback_id}, rating={request.rating}")
+    from ..core import feedback_store
+
+    feedback_id = feedback_store.save_feedback(
+        username=username,
+        question=request.question,
+        answer=request.answer,
+        rating=request.rating,
+        corrected_answer=request.corrected_answer,
+        session_id=request.session_id,
+        metadata=request.metadata,
+    )
     return FeedbackResponse(feedback_id=feedback_id, status="recorded")
 
 
 @router.get("/feedback/stats")
 async def get_feedback_stats():
-    with _feedback_lock:
-        if not _feedback_store:
-            return {"total": 0, "avg_rating": 0.0, "count": 0}
+    from ..core import feedback_store
 
-        ratings = [f["rating"] for f in _feedback_store]
-        avg_rating = sum(ratings) / len(ratings)
-        distribution = {str(i): ratings.count(i) for i in range(1, 6)}
-
-        return {
-            "total": len(_feedback_store),
-            "avg_rating": round(avg_rating, 2),
-            "distribution": distribution,
-        }
+    return feedback_store.get_stats()
 
 
 @router.get("/feedback/ab-test", response_model=ABTestStats)
 async def get_ab_test_stats():
-    with _feedback_lock:
-        if not _feedback_store:
-            return ABTestStats(total_feedback=0, avg_rating_a=0, avg_rating_b=0, count_a=0, count_b=0)
+    from ..core import feedback_store
 
-        group_a = [f for f in _feedback_store if f.get("metadata", {}).get("variant", "A") == "A"]
-        group_b = [f for f in _feedback_store if f.get("metadata", {}).get("variant", "B") == "B"]
-
-        avg_a = sum(f["rating"] for f in group_a) / len(group_a) if group_a else 0
-        avg_b = sum(f["rating"] for f in group_b) / len(group_b) if group_b else 0
-
-        improvement = ((avg_b - avg_a) / avg_a * 100) if avg_a > 0 else None
-
-        return ABTestStats(
-            total_feedback=len(_feedback_store),
-            avg_rating_a=round(avg_a, 2),
-            avg_rating_b=round(avg_b, 2),
-            count_a=len(group_a),
-            count_b=len(group_b),
-            improvement_pct=round(improvement, 2) if improvement is not None else None,
-        )
+    return ABTestStats(**feedback_store.get_ab_stats())
 
 
 @router.post("/monitoring/process/clear")

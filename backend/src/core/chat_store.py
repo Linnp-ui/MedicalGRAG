@@ -1,6 +1,7 @@
 """Chat conversation persistence in Neo4j."""
 
 import uuid
+import json
 import time
 from typing import List, Optional, Dict, Any
 from loguru import logger
@@ -45,7 +46,8 @@ def add_message(
     msg_id = str(uuid.uuid4())
     timestamp = time.time()
 
-    meta_str = str(metadata) if metadata else "{}"
+    # JSON so clients can parse it back (str() produced Python repr)
+    meta_str = json.dumps(metadata, ensure_ascii=False) if metadata else "{}"
 
     client.execute_query(
         """
@@ -100,6 +102,19 @@ def get_messages(conversation_id: str) -> List[Dict[str, Any]]:
         {"conv_id": conversation_id},
     )
     return [dict(r) for r in results]
+
+
+def owns_conversation(user_id: str, conversation_id: str) -> bool:
+    """True if the conversation belongs to the user. One Cypher round-trip."""
+    client = _get_neo4j()
+    results = client.execute_query(
+        """
+        MATCH (u:User {username: $user_id})-[:HAS_CONVERSATION]->(c:Conversation {id: $conv_id})
+        RETURN 1 AS owns
+        """,
+        {"user_id": user_id, "conv_id": conversation_id},
+    )
+    return bool(results)
 
 
 def delete_conversation(conversation_id: str, user_id: str) -> bool:
