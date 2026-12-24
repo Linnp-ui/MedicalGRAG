@@ -1,5 +1,10 @@
 const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
 
+function getAuthHeaders(): Record<string, string> {
+  const token = localStorage.getItem('medicalgraph_token');
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 export interface HealthResponse {
   status: string;
   neo4j_connected: boolean;
@@ -108,6 +113,7 @@ class ApiClient {
     const url = `${this.baseUrl}${endpoint}`;
     const headers = {
       'Content-Type': 'application/json',
+      ...getAuthHeaders(),
       ...options?.headers,
     };
 
@@ -115,6 +121,12 @@ class ApiClient {
       const response = await fetch(url, { ...options, headers });
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+          // Token expired/invalid - clear and redirect to login
+          localStorage.removeItem('medicalgraph_token');
+          localStorage.removeItem('medicalgraph_user');
+          window.location.reload();
+        }
         throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
       }
       return response.json();
@@ -137,6 +149,102 @@ class ApiClient {
       method: 'POST',
       body: JSON.stringify(data),
     });
+  }
+
+  async queryStream(
+    data: QueryRequest,
+    onSentence: (sentence: string) => void,
+    onMeta: (meta: any) => void,
+    onDone: () => void,
+    onError: (err: Error) => void,
+  ): Promise<void> {
+    const url = `${this.baseUrl}/query/stream`;
+    const headers = {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    };
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(data),
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.detail || `HTTP ${response.status}`);
+      }
+
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error('No response body');
+
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            try {
+              const payload = JSON.parse(line.slice(6));
+              if (payload.type === 'meta') onMeta(payload);
+              else if (payload.type === 'sentence') onSentence(payload.content);
+              else if (payload.type === 'done') onDone();
+              else if (payload.type === 'error') onError(new Error(payload.message));
+            } catch {}
+          }
+        }
+      }
+    } catch (err: any) {
+      onError(err);
+    }
+  }
+
+  async submitFeedback(data: {
+    question: string;
+    answer: string;
+    rating: number;
+    corrected_answer?: string;
+    session_id?: string;
+    metadata?: any;
+  }): Promise<{ feedback_id: string; status: string }> {
+    return this.request('/feedback', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async listConversations(): Promise<{ conversations: any[] }> {
+    return this.request('/conversations');
+  }
+
+  async createConversation(title: string): Promise<{ conversation_id: string; title: string }> {
+    return this.request('/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  async getMessages(convId: string): Promise<{ messages: any[] }> {
+    return this.request(`/conversations/${convId}/messages`);
+  }
+
+  async addMessage(convId: string, role: string, content: string, metadata?: any): Promise<{ message_id: string }> {
+    return this.request(`/conversations/${convId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ role, content, metadata }),
+    });
+  }
+
+  async deleteConversation(convId: string): Promise<{ deleted: boolean }> {
+    return this.request(`/conversations/${convId}`, { method: 'DELETE' });
   }
 
   async ingest(data: IngestRequest): Promise<IngestResponse> {

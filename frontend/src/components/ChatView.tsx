@@ -1,12 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { FileText, Network, Layers, Search } from 'lucide-react';
+import { FileText, Network, Layers, Search, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { api, QueryResponse } from '../lib/api';
 import { cn } from '../lib/utils';
 import { Message } from '../lib/useChatHistory';
 import PromptBar from './ui/PromptBar';
 import ThoughtLine from './ui/ThoughtLine';
 import SourceStack from './ui/SourceStack';
+import { FeedbackModal } from './ui/FeedbackModal';
 
 interface ChatViewProps {
   messages: Message[];
@@ -19,6 +20,9 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
   const [isLoading, setIsLoading] = useState(false);
   const useHybrid = true;
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [streamingContent, setStreamingContent] = useState('');
+  const [streamingMeta, setStreamingMeta] = useState<any>(null);
+  const [feedbackFor, setFeedbackFor] = useState<{ question: string; answer: string; rating: 1 | -1 } | null>(null);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -35,6 +39,8 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
     onAddMessage(convId, userMsg);
     setInput('');
     setIsLoading(true);
+    setStreamingContent('');
+    setStreamingMeta(null);
 
     try {
       // Build history from existing messages (exclude welcome msg and current user msg)
@@ -53,12 +59,39 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
         }
       }
 
-      const response = await api.query({ question, use_hybrid: useHybrid, history });
+      // Use streaming endpoint
+      let fullAnswer = '';
+      let finalMeta: any = null;
+
+      await api.queryStream(
+        { question, use_hybrid: useHybrid, history },
+        (sentence) => {
+          fullAnswer += sentence;
+          setStreamingContent(fullAnswer);
+        },
+        (meta) => {
+          finalMeta = meta;
+          setStreamingMeta(meta);
+        },
+        () => {
+          // Done
+        },
+        (err) => {
+          throw err;
+        },
+      );
+
       onAddMessage(convId, {
         id: (Date.now() + 1).toString(),
         role: 'bot',
-        content: response.answer,
-        response: response,
+        content: fullAnswer,
+        response: finalMeta ? {
+          question,
+          answer: fullAnswer,
+          routing: finalMeta.routing || 'hybrid',
+          documents_count: finalMeta.documents_count || 0,
+          sources: finalMeta.sources || [],
+        } : undefined,
       });
     } catch (error: any) {
       onAddMessage(convId, {
@@ -69,6 +102,8 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
       });
     } finally {
       setIsLoading(false);
+      setStreamingContent('');
+      setStreamingMeta(null);
     }
   };
 
@@ -111,11 +146,49 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
               {msg.response && (
                 <MessageMetadata response={msg.response} />
               )}
+
+              {/* Feedback buttons (Bot only, non-error) */}
+              {msg.role === 'bot' && !msg.isError && (
+                <div className="flex items-center gap-1 px-1">
+                  <button
+                    onClick={() => {
+                      const lastUserMsg = [...messages].reverse().find(m => m.role === 'user' && messages.indexOf(m) < messages.indexOf(msg));
+                      setFeedbackFor({ question: lastUserMsg?.content || '', answer: msg.content, rating: 1 });
+                    }}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 transition"
+                    title="有帮助"
+                  >
+                    <ThumbsUp className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      const lastUserMsg = [...messages].reverse().find(m => m.role === 'user' && messages.indexOf(m) < messages.indexOf(msg));
+                      setFeedbackFor({ question: lastUserMsg?.content || '', answer: msg.content, rating: -1 });
+                    }}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition"
+                    title="需改进"
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ))}
 
-        {isLoading && (
+        {/* Streaming response */}
+        {isLoading && streamingContent && (
+          <div className="flex max-w-4xl mx-auto justify-start">
+            <div className="flex flex-col gap-2 max-w-[80%] items-start">
+              <div className="px-4 py-3 rounded-2xl text-sm leading-relaxed shadow-sm bg-white text-slate-800 border border-slate-200 rounded-tl-sm">
+                <MarkdownContent content={streamingContent} />
+                <span className="inline-block w-1.5 h-4 bg-indigo-500 animate-pulse ml-0.5 align-middle" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isLoading && !streamingContent && (
           <div className="flex max-w-4xl mx-auto">
             <ThoughtLine
               label="思考中"
@@ -125,6 +198,16 @@ export function ChatView({ messages, convId, onAddMessage }: ChatViewProps) {
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Feedback Modal */}
+      {feedbackFor && (
+        <FeedbackModal
+          question={feedbackFor.question}
+          answer={feedbackFor.answer}
+          rating={feedbackFor.rating}
+          onClose={() => setFeedbackFor(null)}
+        />
+      )}
 
       {/* Input Area */}
       <PromptBar

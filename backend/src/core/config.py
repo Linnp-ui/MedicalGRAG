@@ -74,6 +74,12 @@ class Settings(BaseSettings):
 
     late_chunking_enabled: bool = Field(default=False, description="延迟分块（预留）")
 
+    jwt_secret: str = Field(default="", alias="JWT_SECRET")
+    jwt_expiry_hours: int = Field(default=24, alias="JWT_EXPIRY_HOURS")
+
+    alert_webhook_url: str = Field(default="", alias="ALERT_WEBHOOK_URL")
+    alert_dedup_seconds: int = Field(default=300, alias="ALERT_DEDUP_SECONDS")
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
 

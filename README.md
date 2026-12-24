@@ -15,6 +15,11 @@ MedicalGraph 是一个将通用知识图谱系统转型为专业医疗知识图�
 - **医疗意图识别**: 支持诊断辅助、用药咨询、健康建议等多种医疗场景
 - **图谱可视化**: 交互式图谱浏览与节点关系探索
 - **实时响应优化**: 智能缓存机制提升响应速度
+- **JWT 认证**: 开放注册 + 登录，保护问答与入库接口
+- **流式输出**: SSE 逐句推送回答，打字机体验
+- **聊天持久化**: 会话与消息存入 Neo4j，多端不丢失
+- **答案反馈**: 每条回答下 👍/👎 可附评论，数据供 A/B 分析
+- **告警通知**: 关键错误通过 Webhook 推送（Slack/钉钉/飞书兼容）
 
 ## 技术架构
 
@@ -55,6 +60,7 @@ MedicalGraph 是一个将通用知识图谱系统转型为专业医疗知识图�
 | 后端   | FastAPI               | API框架     |
 | 后端   | Neo4j                 | 图数据库      |
 | 后端   | LangChain / LangGraph | LLM集成与工作流 |
+| 缓存   | Redis 7               | LLM/查询/图数据缓存（不可用时自动回退内存 LRU） |
 | 模型   | DashScope Qwen系列      | 大语言模型     |
 | 实体识别 | BioBERT / Medical-NER | 医疗实体抽取    |
 
@@ -67,13 +73,24 @@ MedicalGraph 是一个将通用知识图谱系统转型为专业医疗知识图�
 - Neo4j >= 5.0
 - DashScope API Key
 
+### 基础设施（Docker）
+
+推荐使用 Docker Compose 一键启动 Neo4j 与 Redis：
+
+```bash
+docker-compose up -d
+```
+
+- Neo4j：端口 7687（Bolt） / 7474（浏览器）
+- Redis：端口 6379（缓存后端，不可用时系统自动回退内存 LRU）
+
 ### 后端安装
 
 ```bash
 cd backend
 pip install -r requirements.txt
 cp .env.example .env
-# 编辑 .env 文件，配置 Neo4j 和 DashScope
+# 编辑 .env 文件，配置 Neo4j、DashScope 及 Redis（可选，默认即可）
 ```
 
 ### 下载实体提取模型
@@ -101,11 +118,14 @@ cp .env.example .env
 ### 启动服务
 
 ```bash
-# 启动后端 (端口 8000)
+# 1. 先启动基础设施（若未启动）
+docker-compose up -d
+
+# 2. 启动后端 (端口 8000)
 cd backend
 python -m uvicorn src.main:app --reload
 
-# 启动前端 (端口 3000)
+# 3. 启动前端 (端口 3000)
 cd frontend
 npm run dev
 ```
@@ -165,13 +185,20 @@ GRAPHRAG/
 
 ### API 端点
 
-| 端点                      | 方法   | 描述     |
-| ----------------------- | ---- | ------ |
-| `/api/v1/health`        | GET  | 健康检查   |
-| `/api/v1/query`         | POST | 问答接口   |
-| `/api/v1/ingest/upload` | POST | 文档上传   |
-| `/api/v1/graph/data`    | GET  | 获取图谱数据 |
-| `/api/v1/graph/search`  | GET  | 节点搜索   |
+| 端点                      | 方法   | 描述     | 认证 |
+| ----------------------- | ---- | ------ | ---- |
+| `/api/v1/health`        | GET  | 健康检查   | 否 |
+| `/api/v1/auth/register` | POST | 用户注册   | 否 |
+| `/api/v1/auth/login`    | POST | 登录获取JWT | 否 |
+| `/api/v1/auth/me`       | GET  | 当前用户信息 | 是 |
+| `/api/v1/query`         | POST | 问答接口   | 是 |
+| `/api/v1/query/stream`  | POST | 流式问答(SSE) | 是 |
+| `/api/v1/conversations` | GET/POST | 会话列表/新建 | 是 |
+| `/api/v1/conversations/{id}/messages` | GET/POST | 消息读写 | 是 |
+| `/api/v1/feedback`      | POST | 答案反馈   | 是 |
+| `/api/v1/ingest/upload` | POST | 文档上传   | 是 |
+| `/api/v1/graph/data`    | GET  | 获取图谱数据 | 否 |
+| `/api/v1/graph/search`  | GET  | 节点搜索   | 否 |
 
 ## 贡献指南
 

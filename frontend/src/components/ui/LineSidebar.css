@@ -1,0 +1,86 @@
+.line-sidebar-nav {
+  --accent-color: #818cf8;
+  --text-color: #94a3b8;
+  --marker-color: #475569;
+  --marker-length: 28px;
+  --marker-gap: 10px;
+  --tick-scale: 0.45;
+  --max-shift: 10px;
+  --item-gap: 14px;
+  --font-size: 0.875rem;
+  position: relative;
+  display: flex;
+  justify-content: flex-start;
+}
+
+.line-sidebar-nav.line-sidebar-nav--markers {
+  padding-left: calc(var(--marker-length) + var(--marker-gap));
+}
+
+.line-sidebar-nav__list {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--item-gap);
+  width: 100%;
+}
+
+.line-sidebar-nav__item {
+  position: relative;
+  cursor: pointer;
+}
+
+.line-sidebar-nav__item::before {
+  content: '';
+  position: absolute;
+  inset: -4px -12px;
+}
+
+.line-sidebar-nav__label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: var(--font-size);
+  line-height: 1.2;
+  color: color-mix(in srgb, var(--accent-color) calc(var(--effect, 0) * 100%), var(--text-color));
+  transform: translateX(calc(var(--effect, 0) * var(--max-shift)));
+  white-space: nowrap;
+}
+
+.line-sidebar-nav__icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  opacity: calc(0.7 + var(--effect, 0) * 0.3);
+}
+
+.line-sidebar-nav__marker {
+  position: absolute;
+  top: 50%;
+  left: calc(-1 * var(--marker-length) - var(--marker-gap));
+  height: 1px;
+  width: var(--marker-length);
+  background-color: color-mix(in srgb, var(--accent-color) calc(var(--effect, 0) * 100%), var(--marker-color));
+  transform-origin: left center;
+  transform: translateY(-50%) scaleX(calc(0.7 + var(--effect, 0) * 0.5));
+}
+
+.line-sidebar-nav--markers .line-sidebar-nav__item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: calc(100% + var(--item-gap) / 2);
+  left: calc(-1 * var(--marker-length) - var(--marker-gap));
+  height: 1px;
+  width: calc(var(--marker-length) * var(--tick-scale));
+  background-color: var(--marker-color);
+  opacity: 0.45;
+  transform: translateY(-50%);
+}
+
+.line-sidebar-nav--scale-tick .line-sidebar-nav__item:not(:last-child)::after {
+  transform-origin: left center;
+  transform: translateY(-50%) scaleX(calc(0.7 + var(--effect, 0) * 0.6));
+}

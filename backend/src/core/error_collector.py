@@ -173,6 +173,24 @@ class ErrorLogCollector:
             }
         )
 
+        # Send alert for error/critical severity
+        if severity in ("error", "critical"):
+            try:
+                from .alerting import send_alert
+                send_alert(
+                    severity=severity,
+                    title=f"{error_type}: {message[:100]}",
+                    message=message[:500],
+                    context={
+                        "error_id": error_id,
+                        "source": source,
+                        "request_id": request_id,
+                        "count": self._errors[fingerprint].count,
+                    },
+                )
+            except Exception:
+                pass  # Never let alerting break error recording
+
         return error_id
 
     def _evict_old_errors(self):

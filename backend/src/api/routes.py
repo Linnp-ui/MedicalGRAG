@@ -2,9 +2,20 @@ import os
 import time
 import threading
 from typing import List, Optional, Dict, Any
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query, Depends
 from loguru import logger
 import tempfile
+
+from .auth import (
+    UserCreate,
+    UserLogin,
+    Token,
+    UserResponse,
+    create_user,
+    authenticate_user,
+    get_current_user,
+    get_optional_user,
+)
 
 from .schemas import (
     QuestionRequest,
@@ -157,6 +168,99 @@ def _parse_node_id(node_id: str) -> int:
     return int(node_id)
 
 
+# ─── Auth Routes ──────────────────────────────────────────────────────────────
+
+@router.post("/auth/register", response_model=UserResponse)
+async def register(user: UserCreate):
+    """Register a new user (open registration)."""
+    if len(user.username) < 3:
+        raise HTTPException(status_code=400, detail="Username must be at least 3 characters")
+    if len(user.password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    return create_user(user.username, user.password)
+
+
+@router.post("/auth/login", response_model=Token)
+async def login(user: UserLogin):
+    """Login and return JWT token."""
+    token = authenticate_user(user.username, user.password)
+    if token is None:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    return Token(access_token=token, username=user.username)
+
+
+@router.get("/auth/me", response_model=UserResponse)
+async def me(username: str = Depends(get_current_user)):
+    """Get current authenticated user info."""
+    return UserResponse(username=username)
+
+
+# ─── Conversation Routes ──────────────────────────────────────────────────────
+
+from ..core import chat_store
+
+
+@router.get("/conversations")
+async def list_conversations(username: str = Depends(get_current_user)):
+    """List user's conversations."""
+    return {"conversations": chat_store.get_conversations(username)}
+
+
+@router.post("/conversations")
+async def create_conversation(
+    request: dict,
+    username: str = Depends(get_current_user),
+):
+    """Create a new conversation."""
+    title = request.get("title", "New Conversation")
+    conv_id = chat_store.create_conversation(username, title)
+    return {"conversation_id": conv_id, "title": title}
+
+
+@router.get("/conversations/{conv_id}/messages")
+async def get_messages(
+    conv_id: str,
+    username: str = Depends(get_current_user),
+):
+    """Get messages for a conversation."""
+    # Verify ownership
+    convs = chat_store.get_conversations(username)
+    if not any(c["id"] == conv_id for c in convs):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"messages": chat_store.get_messages(conv_id)}
+
+
+@router.post("/conversations/{conv_id}/messages")
+async def add_message(
+    conv_id: str,
+    request: dict,
+    username: str = Depends(get_current_user),
+):
+    """Add a message to a conversation."""
+    # Verify ownership
+    convs = chat_store.get_conversations(username)
+    if not any(c["id"] == conv_id for c in convs):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    role = request.get("role", "user")
+    content = request.get("content", "")
+    metadata = request.get("metadata")
+    msg_id = chat_store.add_message(conv_id, role, content, metadata)
+    return {"message_id": msg_id}
+
+
+@router.delete("/conversations/{conv_id}")
+async def delete_conversation(
+    conv_id: str,
+    username: str = Depends(get_current_user),
+):
+    """Delete a conversation."""
+    success = chat_store.delete_conversation(conv_id, username)
+    if not success:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"deleted": True}
+
+
 @router.get("/health", response_model=HealthResponse)
 async def health_check():
     settings = get_settings()
@@ -284,9 +388,12 @@ async def search(request: QuestionRequest):
 
 
 @router.post("/query", response_model=QuestionResponse)
-async def query(request: QuestionRequest):
+async def query(
+    request: QuestionRequest,
+    username: str = Depends(get_current_user),
+):
     request_id = get_request_id() or "unknown"
-    logger.info(f"[{request_id}] Received query: {request.question}")
+    logger.info(f"[{request_id}] Received query from {username}: {request.question}")
 
     try:
         run_workflow = _get_run_workflow()
@@ -295,6 +402,62 @@ async def query(request: QuestionRequest):
     except Exception as e:
         logger.error(f"[{request_id}] Query failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/query/stream")
+async def query_stream(
+    request: QuestionRequest,
+    username: str = Depends(get_current_user),
+):
+    """SSE streaming endpoint - yields answer sentence by sentence."""
+    from fastapi.responses import StreamingResponse
+    import json
+    import re as _re
+
+    request_id = get_request_id() or "unknown"
+    logger.info(f"[{request_id}] Received streaming query from {username}")
+
+    def generate():
+        try:
+            run_workflow = _get_run_workflow()
+            result = run_workflow(request.question, history=request.history)
+            answer = result.get("answer", "") if isinstance(result, dict) else str(result)
+
+            # Split into sentences on Chinese/English sentence boundaries
+            sentences = _re.split(r'(?<=[。！？；!?;.])\s*', answer)
+            sentences = [s for s in sentences if s.strip()]
+
+            # Send metadata first
+            metadata = {
+                "type": "meta",
+                "routing": result.get("routing", "hybrid") if isinstance(result, dict) else "hybrid",
+                "documents_count": result.get("documents_count", 0) if isinstance(result, dict) else 0,
+                "sources": result.get("sources", []) if isinstance(result, dict) else [],
+            }
+            yield f"data: {json.dumps(metadata, ensure_ascii=False)}\n\n"
+
+            # Send sentences
+            for sentence in sentences:
+                payload = {"type": "sentence", "content": sentence}
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+            # Send done signal
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+
+        except Exception as e:
+            logger.error(f"[{request_id}] Streaming query failed: {e}")
+            error_payload = {"type": "error", "message": str(e)}
+            yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/search/async", response_model=QuestionResponse)
@@ -330,8 +493,11 @@ async def query_async(request: QuestionRequest):
 
 
 @router.post("/ingest", response_model=IngestResponse)
-async def ingest_documents(request: IngestRequest):
-    logger.info("Received ingest request")
+async def ingest_documents(
+    request: IngestRequest,
+    username: str = Depends(get_current_user),
+):
+    logger.info(f"Received ingest request from {username}")
 
     try:
         KnowledgeGraphBuilder = _get_kg_builder()
@@ -1391,11 +1557,15 @@ _feedback_lock = threading.Lock()
 
 
 @router.post("/feedback", response_model=FeedbackResponse)
-async def submit_feedback(request: FeedbackRequest):
+async def submit_feedback(
+    request: FeedbackRequest,
+    username: str = Depends(get_current_user),
+):
     import uuid
     feedback_id = str(uuid.uuid4())
     entry = {
         "feedback_id": feedback_id,
+        "user": username,
         "question": request.question,
         "answer": request.answer,
         "rating": request.rating,
