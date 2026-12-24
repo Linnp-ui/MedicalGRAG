@@ -122,13 +122,18 @@ class MetricsEngine:
 
         return terms
 
+    # 评估加速：semantic_similarity 不参与 overall_score，跳过模型加载用 f1 回退
+    SKIP_SEMANTIC_SIMILARITY = True
+
     def semantic_similarity(self, prediction: str, reference: str) -> float:
+        if MetricsEngine.SKIP_SEMANTIC_SIMILARITY:
+            return self.f1_score(prediction, reference)
         try:
             from sentence_transformers import SentenceTransformer
+            import numpy as np
             model = SentenceTransformer('paraphrase-multilingual-MiniLM-L12-v2')
             emb_pred = model.encode(prediction, normalize_embeddings=True)
             emb_ref = model.encode(reference, normalize_embeddings=True)
-            import numpy as np
             sim = float(np.dot(emb_pred, emb_ref))
             return max(0.0, min(1.0, sim))
         except Exception:
